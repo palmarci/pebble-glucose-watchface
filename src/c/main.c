@@ -1469,7 +1469,7 @@ static void draw_meal_label(GContext *ctx, GRect bounds, int x, const char *labe
 // Meals whose forks land closer than one label's width form a cluster, so no label ever sits
 // between two forks where it reads as belonging to either: a pair gets its labels on the outside
 // ("60 fork fork 24"), and three or more (or a pair too close to an edge for that) share one label
-// with their total beside the last fork.
+// with their total beside one fork, at the last meal.
 static void draw_meal(GContext *ctx, GRect bounds) {
     const uint32_t now = time(NULL);
     const int graph_minutes = s_graph_hours * 60;
@@ -1494,13 +1494,20 @@ static void draw_meal(GContext *ctx, GRect bounds) {
         while (last + 1 < n && xs[last + 1] - xs[last] < MEAL_TEXT_W) {
             last++;
         }
-        for (int i = first; i <= last; i++) {
-            draw_meal_fork(ctx, xs[i]);
-        }
         // A pair keeps its labels on the outside even when a line crosses one: a label between the
         // two forks is worse. Too close to an edge for that, it gets the total instead.
         const bool pair_fits = xs[first] - 6 - MEAL_TEXT_W >= 0 &&
                                xs[last] + 6 + MEAL_TEXT_W <= bounds.size.w;
+        // A fork per meal while each has its own label; a cluster with one total is one mark, at
+        // the last meal, where the total sits.
+        const bool own_labels = first == last || (last == first + 1 && pair_fits);
+        if (own_labels) {
+            for (int i = first; i <= last; i++) {
+                draw_meal_fork(ctx, xs[i]);
+            }
+        } else {
+            draw_meal_fork(ctx, xs[last]);
+        }
         if (first == last) {
             snprintf(label, sizeof(label), "%u", (unsigned)grams[first]);
             draw_meal_label(ctx, bounds, xs[first], label, false, true);
