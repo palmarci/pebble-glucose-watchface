@@ -5,7 +5,8 @@
 // protocol.h; a key that is not in package.json arrives under its number). This script posts the
 // batch to the server and sends the server's newest sequence number back (ExportCursor), which
 // the watchface hands to the firmware. Nothing is kept here: the server's cursor is the state, and
-// a batch that gets no answer is sent by the firmware again.
+// a batch that gets no answer is sent by the firmware again. The firmware also decides how the
+// sync stands (the sync icon): it sees the cursor and the pump's newest record.
 //
 // Batch layout, from protocol.h: [version u8 = 1][count u8][pump clock u32 LE, seconds since
 // 2000-01-01, 0 if unknown][UTC u32 LE], then count x [length u8][record].
@@ -15,14 +16,7 @@ var HTTP_TIMEOUT_MS = 20000;
 var CURSOR_REFRESH_MS = 10 * 60 * 1000;
 var CURSOR_RETRIES = 3;
 
-var IDLE_AFTER_MS = 3 * 60 * 1000; // no batch for this long: the server has everything
-var STATE_IDLE = 0;
-var STATE_SYNCING = 1;
-var STATE_ERROR = 2;
-
 var busy = false;
-var syncState = STATE_IDLE;
-var idleTimer = null;
 
 // Clay sends every setting of its page to the watch when the page is saved, under the numbers of
 // the message keys. The export settings are for this script only, so they are taken out of that
@@ -111,29 +105,6 @@ function sendCursor(seq, attempt) {
   });
 }
 
-// The sync icon of the watchface. Sent when the state changes, and again with `again` (so a
-// watchface that started later learns it). A lost message is sent once more.
-function setSyncState(state, again) {
-  if (state === syncState && !again) {
-    return;
-  }
-  syncState = state;
-  Pebble.sendAppMessage({ ExportState: state }, function () {}, function () {
-    setTimeout(function () { Pebble.sendAppMessage({ ExportState: syncState }); }, 2000);
-  });
-}
-
-function syncing() {
-  setSyncState(STATE_SYNCING);
-  clearTimeout(idleTimer);
-  idleTimer = setTimeout(function () { setSyncState(STATE_IDLE); }, IDLE_AFTER_MS);
-}
-
-function failed() {
-  clearTimeout(idleTimer);
-  setSyncState(STATE_ERROR);
-}
-
 function fetchCursor() {
   var cfg = config();
   if (!cfg || busy) {
@@ -145,14 +116,8 @@ function fetchCursor() {
       busy = false;
       if (status === 200 && json) {
         sendCursor(json.last_seq || 0);
-        if (syncState === STATE_ERROR) {
-          setSyncState(STATE_IDLE); // the server answers again; a batch will show it syncing
-        } else {
-          setSyncState(syncState, true);
-        }
       } else {
         console.log('export: cursor failed, status ' + status);
-        failed();
       }
     });
 }
@@ -206,10 +171,8 @@ function handleBatch(bytes) {
     busy = false;
     if (status === 200 && json && json.last_seq !== null && json.last_seq !== undefined) {
       sendCursor(json.last_seq);
-      syncing();
     } else {
       console.log('export: post failed, status ' + status);
-      failed();
     }
   });
 }

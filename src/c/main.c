@@ -478,9 +478,9 @@ static void update_iob_display(void) {
 // pump outage. Red for no link; yellow for a link that hasn't finished the pump's handshake and so
 // delivers no data yet (orange was too dim on the display), a ring instead of the X on B&W, which
 // has no yellow.
-// The history export's state, from the phone script (ExportState): EXPORT_IDLE shows nothing,
-// EXPORT_SYNCING while records are going to the server, EXPORT_ERROR when the server did not
-// take a batch. It shares the pump layer's place: while the pump link is down the cross wins,
+// The history export's state, from the firmware (KEY_EXPORT_STATE): EXPORT_IDLE shows nothing,
+// EXPORT_SYNCING while records are going to the server, EXPORT_ERROR when the server has taken
+// none for a few minutes. It shares the pump layer's place: while the pump link is down the cross wins,
 // and there is no export either.
 enum { EXPORT_IDLE = 0, EXPORT_SYNCING = 1, EXPORT_ERROR = 2 };
 static uint8_t s_export_state = EXPORT_IDLE;
@@ -1802,16 +1802,6 @@ static void handle_dictionary(DictionaryIterator *iter, void *context) {
     // on save, independent of any BG push from the firmware, so this doesn't belong gated behind
     // bg_tuple below. One dict_find per field so a partial/older config page still applies whatever
     // it does send.
-    // The phone script's export state, for the sync icon. Not persisted: the script sends it again.
-    Tuple *export_state_tuple = dict_find(iter, MESSAGE_KEY_ExportState);
-    if (export_state_tuple) {
-        const uint8_t state = (uint8_t)prv_tuple_uint32(export_state_tuple, EXPORT_IDLE);
-        s_export_state = state > EXPORT_ERROR ? EXPORT_IDLE : state;
-        update_pump_indicator();
-        if (s_graph_layer)
-            layer_mark_dirty(s_graph_layer); // the icon's footprint is a glyph-free zone
-    }
-
     Tuple *graph_hours_tuple = dict_find(iter, MESSAGE_KEY_GraphHours);
     Tuple *stale_minutes_tuple = dict_find(iter, MESSAGE_KEY_StaleMinutes);
     Tuple *iob_include_basal_tuple = dict_find(iter, MESSAGE_KEY_IobIncludeBasal);
@@ -1935,6 +1925,17 @@ static void handle_dictionary(DictionaryIterator *iter, void *context) {
     } else if (pump_tuple) {
         s_pump_link_state = pump_tuple->value->uint8 != 0 ? PUMP_LINK_READY : PUMP_LINK_OFFLINE;
         update_pump_indicator();
+    }
+
+    // The history export's state, from the firmware, for the sync icon. Not persisted: the
+    // firmware sends it with every state push.
+    Tuple *export_tuple = dict_find(iter, KEY_EXPORT_STATE);
+    if (export_tuple) {
+        const uint8_t state = export_tuple->value->uint8;
+        s_export_state = state > EXPORT_ERROR ? EXPORT_IDLE : state;
+        update_pump_indicator();
+        if (s_graph_layer)
+            layer_mark_dirty(s_graph_layer); // the icon's footprint is a glyph-free zone
     }
 
     // Trend arrow: the key is only ever present alongside a BG push, and the sender omits it
