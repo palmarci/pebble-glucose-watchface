@@ -139,6 +139,46 @@ module.exports = [
     "defaultValue": true
   },
   {
+    "type": "heading",
+    "defaultValue": "History export"
+  },
+  {
+    "type": "text",
+    "defaultValue": "Sends the pump's raw history records to your own server (minimed-history-api). " +
+      "Leave the server empty to keep it off. The records are read from the pump by the watch; " +
+      "this phone only passes them on."
+  },
+  {
+    "type": "input",
+    "messageKey": "ExportUrl",
+    "label": "Server address",
+    "description": "For example https://history.example.com:8443",
+    "defaultValue": "",
+    "attributes": { "type": "url", "autocapitalize": "off", "autocorrect": "off" }
+  },
+  {
+    "type": "input",
+    "messageKey": "ExportToken",
+    "label": "Token",
+    "defaultValue": "",
+    "attributes": { "type": "password", "autocapitalize": "off", "autocorrect": "off" }
+  },
+  {
+    "type": "input",
+    "messageKey": "ExportDevice",
+    "label": "Pump serial number",
+    "defaultValue": "",
+    "attributes": { "autocapitalize": "characters", "autocorrect": "off" }
+  },
+  {
+    "type": "input",
+    "messageKey": "ExportTimezone",
+    "label": "Time zone",
+    "description": "The pump's clock has no time zone. Name from the IANA list.",
+    "defaultValue": "Europe/Budapest",
+    "attributes": { "autocapitalize": "off", "autocorrect": "off" }
+  },
+  {
     "type": "submit",
     "defaultValue": "Save"
   }

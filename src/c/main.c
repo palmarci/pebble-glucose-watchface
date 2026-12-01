@@ -246,6 +246,14 @@ static bool s_show_prediction = true;
 static bool s_show_trend = true;
 static bool s_show_bg_entries = true;
 
+// History export: the phone side (src/pkjs) sends the history server's newest sequence number, and
+// the announcement relays it to the firmware, which then reads the pump's log after it. The
+// capability is announced once the phone side has asked for it, so a watchface without a server
+// configured asks for nothing.
+static bool s_export_ready;
+static bool s_export_cursor_pending;
+static uint32_t s_export_cursor;
+
 #define MEAL_LIST_MAX 8
 static uint8_t s_meal_count = 0;
 static uint32_t s_meal_ts[MEAL_LIST_MAX];
@@ -1737,6 +1745,15 @@ static uint32_t prv_tuple_uint32(const Tuple *t, uint32_t fallback) {
 // Handle a new dictionary of AppMessage keys and values.
 static void handle_dictionary(DictionaryIterator *iter, void *context) {
 
+    // The history server's answer, from the phone side: hand it to the firmware.
+    Tuple *export_cursor_tuple = dict_find(iter, MESSAGE_KEY_ExportCursor);
+    if (export_cursor_tuple) {
+        s_export_cursor = export_cursor_tuple->value->uint32;
+        s_export_cursor_pending = true;
+        s_export_ready = true;
+        send_capability_announcement();
+    }
+
     // Settings from the phone's Settings page (Clay -- see src/pkjs). Sent as their own AppMessage
     // on save, independent of any BG push from the firmware, so this doesn't belong gated behind
     // bg_tuple below. One dict_find per field so a partial/older config page still applies whatever
@@ -1990,8 +2007,12 @@ static void send_capability_announcement(void) {
     if (s_show_bg_entries) caps |= CAP_BG_ENTRIES;
     if (s_show_prediction) caps |= CAP_PREDICTION;
     if (s_show_hypo) caps |= CAP_HYPO;
+    if (s_export_ready) caps |= CAP_HISTORY_EXPORT;
     dict_write_uint8(iter, KEY_PROTOCOL_VERSION, PROTOCOL_VERSION);
     dict_write_uint32(iter, KEY_CAPABILITIES, caps);
+    if (s_export_cursor_pending) {
+        dict_write_uint32(iter, KEY_EXPORT_CURSOR, s_export_cursor);
+    }
     dict_write_uint8(iter, KEY_GRAPH_HOURS, s_graph_hours);
     dict_write_uint8(iter, KEY_SETTINGS_ALERTS, (s_alerts_low ? SETTINGS_ALERT_LOW : 0) |
                                                    (s_alerts_other ? SETTINGS_ALERT_OTHER : 0) |
@@ -2002,6 +2023,8 @@ static void send_capability_announcement(void) {
     dict_write_uint8(iter, KEY_SETTINGS_FEATURES, s_show_hypo ? SETTINGS_FEATURE_HYPO : 0);
     if (app_message_outbox_send() != APP_MSG_OK) {
         APP_LOG(APP_LOG_LEVEL_ERROR, "outbox_send failed");
+    } else {
+        s_export_cursor_pending = false; // sent once: a stale one must not reset the firmware later
     }
 }
 
