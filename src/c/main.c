@@ -2015,8 +2015,12 @@ static void handle_dictionary(DictionaryIterator *iter, void *context) {
     if ((high_tuple || low_tuple) && s_graph_layer)
         layer_mark_dirty(s_graph_layer);
 
-    APP_LOG(APP_LOG_LEVEL_INFO, "Received BG: %s (ts=%lu now=%lu) IOB: %s graph=%d", s_bg_string,
-            (unsigned long)s_bg_timestamp, (unsigned long)time(NULL), s_iob_string, s_graph_count);
+    // Only a message that carries a reading: the phone script's cursor and export state arrive here
+    // too, as often as once a second during a sync.
+    if (bg_tuple) {
+        APP_LOG(APP_LOG_LEVEL_INFO, "Received BG: %s (ts=%lu now=%lu) IOB: %s graph=%d", s_bg_string,
+                (unsigned long)s_bg_timestamp, (unsigned long)time(NULL), s_iob_string, s_graph_count);
+    }
     update_bg_display();
     update_ago_display();
     if (bg_tuple && s_graph_layer)
