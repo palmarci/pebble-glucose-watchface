@@ -4,29 +4,6 @@
 module.exports = [
   {
     "type": "heading",
-    "defaultValue": "Pump alert popups"
-  },
-  {
-    "type": "text",
-    "defaultValue": "Which pump alarms/alerts should vibrate and pop up on the watch. The pump " +
-      "itself still alarms regardless of what's picked here -- this only controls the watch popup."
-  },
-  {
-    "type": "toggle",
-    "messageKey": "AlertsLow",
-    "label": "Low BG alerts",
-    "description": "Predicted low, low, and severe low glucose alerts.",
-    "defaultValue": true
-  },
-  {
-    "type": "toggle",
-    "messageKey": "AlertsOther",
-    "label": "Other pump alerts",
-    "description": "Everything else: reservoir, battery, sensor, SmartGuard, calibration, etc.",
-    "defaultValue": false
-  },
-  {
-    "type": "heading",
     "defaultValue": "IOB display"
   },
   {
@@ -63,11 +40,11 @@ module.exports = [
   },
   {
     "type": "heading",
-    "defaultValue": "Hypo alert"
+    "defaultValue": "Hypo band"
   },
   {
     "type": "text",
-    "defaultValue": "The on-watch model that scores a falling BG from 6.0 mmol/L down and says TREAT when a low is likely coming."
+    "defaultValue": "The TREAT band under the graph, from the on-watch hypo model. The model and its pop-up alert are switched in the MiniMed app on the watch."
   },
   {
     "type": "slider",
@@ -79,21 +56,6 @@ module.exports = [
     "max": 90,
     "step": 1,
     "defaultValue": 32
-  },
-  {
-    "type": "toggle",
-    "messageKey": "HypoAlert",
-    "label": "Alert on TREAT",
-    "description": "Pop up a notification, with vibration, when the hypo model says to treat: its treat score, low chance, lowest BG in the next hour and the current BG. Off: the TREAT band only.",
-    "defaultValue": true
-  },
-  {
-    "type": "toggle",
-    "messageKey": "HypoDndBypass",
-    "label": "Ring through Quiet Time",
-    "description": "Let the TREAT alert above through Quiet Time/Do Not Disturb -- vibrate and show even if " +
-      "notifications are muted or hidden overnight. Off if you'd rather not be woken for it.",
-    "defaultValue": true
   },
   {
     "type": "heading",
