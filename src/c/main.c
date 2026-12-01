@@ -478,8 +478,68 @@ static void update_iob_display(void) {
 // pump outage. Red for no link; yellow for a link that hasn't finished the pump's handshake and so
 // delivers no data yet (orange was too dim on the display), a ring instead of the X on B&W, which
 // has no yellow.
+// The history export's state, from the phone script (ExportState): EXPORT_IDLE shows nothing,
+// EXPORT_SYNCING while records are going to the server, EXPORT_ERROR when the server did not
+// take a batch. It shares the pump layer's place: while the pump link is down the cross wins,
+// and there is no export either.
+enum { EXPORT_IDLE = 0, EXPORT_SYNCING = 1, EXPORT_ERROR = 2 };
+static uint8_t s_export_state = EXPORT_IDLE;
+
+// A point on a circle, angle from 12 o'clock clockwise (a Pebble trig angle).
+static GPoint prv_circle_pt(GPoint c, int16_t r, int32_t angle) {
+    return GPoint(c.x + (int16_t)((sin_lookup(angle) * r) / TRIG_MAX_RATIO),
+                  c.y - (int16_t)((cos_lookup(angle) * r) / TRIG_MAX_RATIO));
+}
+
+// One arc of the sync icon, clockwise from deg_from to deg_to, ending in a filled arrow head.
+static void prv_sync_arc(GContext *ctx, GPoint c, int16_t r, int deg_from, int deg_to) {
+    GPoint prev = prv_circle_pt(c, r, TRIG_MAX_ANGLE * deg_from / 360);
+    for (int deg = deg_from + 15; deg <= deg_to; deg += 15) {
+        const GPoint next = prv_circle_pt(c, r, TRIG_MAX_ANGLE * deg / 360);
+        graphics_draw_line(ctx, prev, next);
+        prev = next;
+    }
+    // Head: a triangle whose tip is ahead of the arc end along the tangent.
+    const int32_t a = TRIG_MAX_ANGLE * deg_to / 360;
+    const int32_t tx = cos_lookup(a), ty = sin_lookup(a);   // tangent, clockwise
+    const int32_t rx = sin_lookup(a), ry = -cos_lookup(a);  // radial, outward
+    const int16_t ahead = 5, side = 4;
+    GPoint pts[3] = {
+        GPoint(prev.x + (int16_t)((tx * ahead) / TRIG_MAX_RATIO),
+               prev.y + (int16_t)((ty * ahead) / TRIG_MAX_RATIO)),
+        GPoint(prev.x + (int16_t)((rx * side) / TRIG_MAX_RATIO),
+               prev.y + (int16_t)((ry * side) / TRIG_MAX_RATIO)),
+        GPoint(prev.x - (int16_t)((rx * side) / TRIG_MAX_RATIO),
+               prev.y - (int16_t)((ry * side) / TRIG_MAX_RATIO)),
+    };
+    GPathInfo info = {.num_points = 3, .points = pts};
+    GPath *head = gpath_create(&info);
+    if (head) {
+        gpath_draw_filled(ctx, head);
+        gpath_destroy(head);
+    }
+}
+
+static void prv_draw_sync_icon(GContext *ctx, GPoint center) {
+    const bool error = s_export_state == EXPORT_ERROR;
+    const GColor color = PBL_IF_COLOR_ELSE(error ? COLOR_PUMP_OFFLINE : COLOR_FG, COLOR_FG);
+    graphics_context_set_stroke_color(ctx, color);
+    graphics_context_set_fill_color(ctx, color);
+    graphics_context_set_stroke_width(ctx, 2);
+    prv_sync_arc(ctx, center, 6, 20, 130);
+    prv_sync_arc(ctx, center, 6, 200, 310);
+    if (error) {
+        // A dot in the corner marks the failure, so it shows on a black and white display too.
+        graphics_fill_circle(ctx, GPoint(center.x + 7, center.y + 6), 2);
+    }
+}
+
 static void pump_layer_update_proc(Layer *layer, GContext *ctx) {
     if (s_pump_link_state == PUMP_LINK_READY) {
+        if (s_export_state != EXPORT_IDLE) {
+            const GRect b = layer_get_bounds(layer);
+            prv_draw_sync_icon(ctx, GPoint(b.size.w / 2, b.size.h / 2));
+        }
         return;
     }
     const GRect bounds = layer_get_bounds(layer);
@@ -1555,8 +1615,8 @@ static void graph_layer_update_proc(Layer *layer, GContext *ctx) {
     const GRect bounds = layer_get_bounds(layer);
     update_axis_max();
     prv_reset_glyph_registry(); // a fresh frame: forget last redraw's glyph boxes
-    if (s_pump_link_state != PUMP_LINK_READY && s_pump_layer) {
-        // The pump-offline cross lives in its own layer, outside the graph, but still shares the
+    if ((s_pump_link_state != PUMP_LINK_READY || s_export_state != EXPORT_IDLE) && s_pump_layer) {
+        // The pump-offline cross (or the sync icon) lives in its own layer, outside the graph, but still shares the
         // same screen region near the graph's top-left corner and can visually collide with a
         // glyph placed there (confirmed: the peak label, when the peak is near the left edge of the
         // window, on a narrow display). Register its footprint, translated from root-relative
@@ -1736,6 +1796,16 @@ static void handle_dictionary(DictionaryIterator *iter, void *context) {
     // on save, independent of any BG push from the firmware, so this doesn't belong gated behind
     // bg_tuple below. One dict_find per field so a partial/older config page still applies whatever
     // it does send.
+    // The phone script's export state, for the sync icon. Not persisted: the script sends it again.
+    Tuple *export_state_tuple = dict_find(iter, MESSAGE_KEY_ExportState);
+    if (export_state_tuple) {
+        const uint8_t state = (uint8_t)prv_tuple_uint32(export_state_tuple, EXPORT_IDLE);
+        s_export_state = state > EXPORT_ERROR ? EXPORT_IDLE : state;
+        update_pump_indicator();
+        if (s_graph_layer)
+            layer_mark_dirty(s_graph_layer); // the icon's footprint is a glyph-free zone
+    }
+
     Tuple *graph_hours_tuple = dict_find(iter, MESSAGE_KEY_GraphHours);
     Tuple *stale_minutes_tuple = dict_find(iter, MESSAGE_KEY_StaleMinutes);
     Tuple *iob_include_basal_tuple = dict_find(iter, MESSAGE_KEY_IobIncludeBasal);
