@@ -193,15 +193,6 @@ static uint8_t s_hypo_treat_threshold = HYPO_TREAT_THRESHOLD_DEFAULT;
 static bool s_hypo_valid = false;
 static uint8_t s_hypo_pct = 0;
 static uint8_t s_hypo_p_low = 0;
-// No vibration here: the sender pops up its own "Low predicted" notification when the score
-// reaches TREAT, and that notification's vibration is the one alert. This setting (Settings page,
-// HypoAlert) switches that notification on and off, relayed as SETTINGS_ALERT_HYPO_MODEL.
-static bool s_hypo_alert = true;
-// Whether that notification should ring through Quiet Time/Do Not Disturb instead of being
-// hidden/silenced like an ordinary one (Settings page, HypoDndBypass), relayed as
-// SETTINGS_ALERT_HYPO_DND_BYPASS. Meaningless if s_hypo_alert is off.
-static bool s_hypo_dnd_bypass = true;
-
 // IOB display (issue #31): the sender always sends both s_iob_string (pump's own bolus-only
 // figure) and s_iob_total_string (that plus the basal insulin the prediction model also tracks --
 // needed for the model, not how the pump displays it). This picks which one update_iob_display
@@ -214,26 +205,18 @@ static bool prv_hypo_banner_shown(void) {
     return s_hypo_valid && s_hypo_pct >= s_hypo_treat_threshold;
 }
 
-// Alert popup preference: configured on the phone (Settings page, Clay -- see src/pkjs), relayed
-// to the firmware's annunciation filter in send_capability_announcement(). Persisted, unlike
-// everything else in this app (see init()'s comment on that), because it is user intent rather
-// than data the sender re-supplies on every launch -- there is no "sender" to ask; the firmware
-// falls back to its own last-known/default value until this watchapp announces again.
-#define PERSIST_KEY_ALERTS_LOW 20   // outside the legacy 1-12 range init() wipes on every launch
-#define PERSIST_KEY_ALERTS_OTHER 21
-static bool s_alerts_low = true;   // matches the firmware's own default (issue #15)
-static bool s_alerts_other = false;
-
-// Same phone-configured, persisted pattern as the alert prefs above.
+// Display preferences, configured on the phone (Settings page, Clay -- see src/pkjs). Persisted,
+// unlike everything else in this app (see init()'s comment on that), because it is user intent
+// rather than data the sender re-supplies on every launch. Pump alert popups and the hypo alert
+// are the MiniMed app's settings on the watch, not set here. Numbers outside the legacy 1-12 range
+// init() wipes on every launch; 20, 21, 25 and 30 were alert settings and are not used any more.
 #define PERSIST_KEY_GRAPH_HOURS 22
 #define PERSIST_KEY_STALE_MINUTES 23
 #define PERSIST_KEY_HYPO_TREAT_THRESHOLD 24
-#define PERSIST_KEY_HYPO_ALERT 25
 #define PERSIST_KEY_SHOW_MEALS 26
 #define PERSIST_KEY_SHOW_HYPO 27
 #define PERSIST_KEY_SHOW_PREDICTION 28
 #define PERSIST_KEY_SHOW_TREND 29
-#define PERSIST_KEY_HYPO_DND_BYPASS 30
 #define PERSIST_KEY_IOB_INCLUDE_BASAL 31
 #define PERSIST_KEY_SHOW_BG_ENTRIES 32
 
@@ -1741,30 +1724,21 @@ static void handle_dictionary(DictionaryIterator *iter, void *context) {
     // on save, independent of any BG push from the firmware, so this doesn't belong gated behind
     // bg_tuple below. One dict_find per field so a partial/older config page still applies whatever
     // it does send.
-    Tuple *alerts_low_tuple = dict_find(iter, MESSAGE_KEY_AlertsLow);
-    Tuple *alerts_other_tuple = dict_find(iter, MESSAGE_KEY_AlertsOther);
     Tuple *graph_hours_tuple = dict_find(iter, MESSAGE_KEY_GraphHours);
     Tuple *stale_minutes_tuple = dict_find(iter, MESSAGE_KEY_StaleMinutes);
     Tuple *hypo_threshold_tuple = dict_find(iter, MESSAGE_KEY_HypoTreatThreshold);
-    Tuple *hypo_alert_tuple = dict_find(iter, MESSAGE_KEY_HypoAlert);
-    Tuple *hypo_dnd_bypass_tuple = dict_find(iter, MESSAGE_KEY_HypoDndBypass);
     Tuple *iob_include_basal_tuple = dict_find(iter, MESSAGE_KEY_IobIncludeBasal);
     Tuple *show_meals_tuple = dict_find(iter, MESSAGE_KEY_ShowMeals);
     Tuple *show_hypo_tuple = dict_find(iter, MESSAGE_KEY_ShowHypo);
     Tuple *show_prediction_tuple = dict_find(iter, MESSAGE_KEY_ShowPrediction);
     Tuple *show_trend_tuple = dict_find(iter, MESSAGE_KEY_ShowTrend);
     Tuple *show_bg_entries_tuple = dict_find(iter, MESSAGE_KEY_ShowBgEntries);
-    if (alerts_low_tuple || alerts_other_tuple || graph_hours_tuple || stale_minutes_tuple ||
-        hypo_threshold_tuple || hypo_alert_tuple || hypo_dnd_bypass_tuple ||
+    if (graph_hours_tuple || stale_minutes_tuple || hypo_threshold_tuple ||
         iob_include_basal_tuple || show_meals_tuple || show_hypo_tuple || show_prediction_tuple ||
         show_trend_tuple || show_bg_entries_tuple) {
-        s_alerts_low = prv_tuple_bool(alerts_low_tuple, s_alerts_low);
-        s_alerts_other = prv_tuple_bool(alerts_other_tuple, s_alerts_other);
         s_graph_hours = (uint8_t)prv_tuple_uint32(graph_hours_tuple, s_graph_hours);
         s_stale_minutes = (uint8_t)prv_tuple_uint32(stale_minutes_tuple, s_stale_minutes);
         s_hypo_treat_threshold = (uint8_t)prv_tuple_uint32(hypo_threshold_tuple, s_hypo_treat_threshold);
-        s_hypo_alert = prv_tuple_bool(hypo_alert_tuple, s_hypo_alert);
-        s_hypo_dnd_bypass = prv_tuple_bool(hypo_dnd_bypass_tuple, s_hypo_dnd_bypass);
         s_iob_include_basal = prv_tuple_bool(iob_include_basal_tuple, s_iob_include_basal);
         s_show_meals = prv_tuple_bool(show_meals_tuple, s_show_meals);
         s_show_hypo = prv_tuple_bool(show_hypo_tuple, s_show_hypo);
@@ -1772,13 +1746,9 @@ static void handle_dictionary(DictionaryIterator *iter, void *context) {
         s_show_trend = prv_tuple_bool(show_trend_tuple, s_show_trend);
         s_show_bg_entries = prv_tuple_bool(show_bg_entries_tuple, s_show_bg_entries);
 
-        persist_write_bool(PERSIST_KEY_ALERTS_LOW, s_alerts_low);
-        persist_write_bool(PERSIST_KEY_ALERTS_OTHER, s_alerts_other);
         persist_write_int(PERSIST_KEY_GRAPH_HOURS, s_graph_hours);
         persist_write_int(PERSIST_KEY_STALE_MINUTES, s_stale_minutes);
         persist_write_int(PERSIST_KEY_HYPO_TREAT_THRESHOLD, s_hypo_treat_threshold);
-        persist_write_bool(PERSIST_KEY_HYPO_ALERT, s_hypo_alert);
-        persist_write_bool(PERSIST_KEY_HYPO_DND_BYPASS, s_hypo_dnd_bypass);
         persist_write_bool(PERSIST_KEY_IOB_INCLUDE_BASAL, s_iob_include_basal);
         persist_write_bool(PERSIST_KEY_SHOW_MEALS, s_show_meals);
         persist_write_bool(PERSIST_KEY_SHOW_HYPO, s_show_hypo);
@@ -1814,11 +1784,10 @@ static void handle_dictionary(DictionaryIterator *iter, void *context) {
         prv_layout_graph();
         send_capability_announcement(); // relay to the firmware right away, not on the next poll
         APP_LOG(APP_LOG_LEVEL_INFO,
-                "settings applied: alerts(low=%d other=%d dnd_bypass=%d) graph=%uh stale=%um "
-                "hypo(thr=%u%% alert=%d) iob_basal=%d show(meal=%d hypo=%d pred=%d trend=%d bg=%d)",
-                s_alerts_low, s_alerts_other, s_hypo_dnd_bypass, s_graph_hours, s_stale_minutes,
-                s_hypo_treat_threshold, s_hypo_alert, s_iob_include_basal, s_show_meals, s_show_hypo,
-                s_show_prediction, s_show_trend, s_show_bg_entries);
+                "settings applied: graph=%uh stale=%um hypo(thr=%u%%) iob_basal=%d "
+                "show(meal=%d hypo=%d pred=%d trend=%d bg=%d)",
+                s_graph_hours, s_stale_minutes, s_hypo_treat_threshold, s_iob_include_basal,
+                s_show_meals, s_show_hypo, s_show_prediction, s_show_trend, s_show_bg_entries);
     }
 
     // BG and timestamp
@@ -1993,13 +1962,6 @@ static void send_capability_announcement(void) {
     dict_write_uint8(iter, KEY_PROTOCOL_VERSION, PROTOCOL_VERSION);
     dict_write_uint32(iter, KEY_CAPABILITIES, caps);
     dict_write_uint8(iter, KEY_GRAPH_HOURS, s_graph_hours);
-    dict_write_uint8(iter, KEY_SETTINGS_ALERTS, (s_alerts_low ? SETTINGS_ALERT_LOW : 0) |
-                                                   (s_alerts_other ? SETTINGS_ALERT_OTHER : 0) |
-                                                   (s_hypo_alert ? SETTINGS_ALERT_HYPO_MODEL : 0) |
-                                                   (s_hypo_dnd_bypass ? SETTINGS_ALERT_HYPO_DND_BYPASS : 0));
-    // Not just CAP_HYPO above: this stops the sender computing the model at all, not just sending
-    // it -- ShowHypo off should be a real "completely disabled", not just a hidden result.
-    dict_write_uint8(iter, KEY_SETTINGS_FEATURES, s_show_hypo ? SETTINGS_FEATURE_HYPO : 0);
     if (app_message_outbox_send() != APP_MSG_OK) {
         APP_LOG(APP_LOG_LEVEL_ERROR, "outbox_send failed");
     }
@@ -2229,20 +2191,12 @@ static void init(void) {
         persist_delete(key);
     }
     // The exceptions: the phone-configured settings above (persisted, unlike everything else).
-    if (persist_exists(PERSIST_KEY_ALERTS_LOW))
-        s_alerts_low = persist_read_bool(PERSIST_KEY_ALERTS_LOW);
-    if (persist_exists(PERSIST_KEY_ALERTS_OTHER))
-        s_alerts_other = persist_read_bool(PERSIST_KEY_ALERTS_OTHER);
     if (persist_exists(PERSIST_KEY_GRAPH_HOURS))
         s_graph_hours = (uint8_t)persist_read_int(PERSIST_KEY_GRAPH_HOURS);
     if (persist_exists(PERSIST_KEY_STALE_MINUTES))
         s_stale_minutes = (uint8_t)persist_read_int(PERSIST_KEY_STALE_MINUTES);
     if (persist_exists(PERSIST_KEY_HYPO_TREAT_THRESHOLD))
         s_hypo_treat_threshold = (uint8_t)persist_read_int(PERSIST_KEY_HYPO_TREAT_THRESHOLD);
-    if (persist_exists(PERSIST_KEY_HYPO_ALERT))
-        s_hypo_alert = persist_read_bool(PERSIST_KEY_HYPO_ALERT);
-    if (persist_exists(PERSIST_KEY_HYPO_DND_BYPASS))
-        s_hypo_dnd_bypass = persist_read_bool(PERSIST_KEY_HYPO_DND_BYPASS);
     if (persist_exists(PERSIST_KEY_IOB_INCLUDE_BASAL))
         s_iob_include_basal = persist_read_bool(PERSIST_KEY_IOB_INCLUDE_BASAL);
     if (persist_exists(PERSIST_KEY_SHOW_MEALS))
