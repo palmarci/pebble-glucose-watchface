@@ -2027,12 +2027,32 @@ static void inbox_dropped_callback(AppMessageResult reason, void *context) {
     APP_LOG(APP_LOG_LEVEL_ERROR, "Inbox dropped: %d", (int)reason);
 }
 
+// The outbox takes one message at a time. An announcement asked for while the last one is still
+// on its way waits here and goes out when the outbox is free, so a cursor is not left behind.
+static bool s_announce_retry = false;
+static void send_capability_announcement(void);
+
+static void outbox_free_callback(void) {
+    if (s_announce_retry) {
+        s_announce_retry = false;
+        send_capability_announcement();
+    }
+}
+
+static void outbox_sent_callback(DictionaryIterator *iter, void *context) {
+    outbox_free_callback();
+}
+
+static void outbox_failed_callback(DictionaryIterator *iter, AppMessageResult reason, void *context) {
+    outbox_free_callback();
+}
+
 // Announce which data we want. Also nudges the phone to push the latest reading,
 // so a freshly launched watchface fills in without waiting for the next poll.
 static void send_capability_announcement(void) {
     DictionaryIterator *iter;
     if (app_message_outbox_begin(&iter) != APP_MSG_OK) {
-        APP_LOG(APP_LOG_LEVEL_ERROR, "outbox_begin failed");
+        s_announce_retry = true;
         return;
     }
     // Disabled features (Settings page) drop their capability bits too, not just the local draw --
@@ -2301,6 +2321,8 @@ static void init(void) {
 
     app_message_register_inbox_received(handle_dictionary);
     app_message_register_inbox_dropped(inbox_dropped_callback);
+    app_message_register_outbox_sent(outbox_sent_callback);
+    app_message_register_outbox_failed(outbox_failed_callback);
     app_message_open(2048, 64); // inbox large enough for the graph byte array (up to 24 h of points)
 
     tick_timer_service_subscribe(MINUTE_UNIT, tick_callback);
