@@ -185,11 +185,8 @@ static uint16_t s_pred_mgdl = 0;
 // applicable", not "zero". treat_pct decides TREAT vs WATCH (it factors in overtreatment risk);
 // p_low is what's shown as the confidence number next to that decision, since "how likely do I
 // need to treat" is a much more direct question than treat_pct answers on its own.
-// sugar_predictor/INTEGRATION.md's Youden's-J threshold; phone-configurable (Settings page,
-// HypoTreatThreshold) as a sensitivity knob -- lower catches more real lows at the cost of more
-// false alarms. Leave HYPO_TREAT_THRESHOLD_DEFAULT as the model's own validated value.
-#define HYPO_TREAT_THRESHOLD_DEFAULT 32
-static uint8_t s_hypo_treat_threshold = HYPO_TREAT_THRESHOLD_DEFAULT;
+// The sender sends the score only from its own treat threshold up, so the banner shows whatever
+// arrives. The threshold lives in one place, the sender, next to its alert.
 static bool s_hypo_valid = false;
 static uint8_t s_hypo_pct = 0;
 static uint8_t s_hypo_p_low = 0;
@@ -199,20 +196,18 @@ static uint8_t s_hypo_p_low = 0;
 // shows; off by default so the watch matches what the pump itself is showing.
 static bool s_iob_include_basal = false;
 
-// The sender scores a falling reading from 6.0 mmol/L down, well before most of those turn into a
-// real low. Only a score at the treat threshold is worth screen space; below it, stay quiet.
 static bool prv_hypo_banner_shown(void) {
-    return s_hypo_valid && s_hypo_pct >= s_hypo_treat_threshold;
+    return s_hypo_valid;
 }
 
 // Display preferences, configured on the phone (Settings page, Clay -- see src/pkjs). Persisted,
 // unlike everything else in this app (see init()'s comment on that), because it is user intent
 // rather than data the sender re-supplies on every launch. Pump alert popups and the hypo alert
 // are the MiniMed app's settings on the watch, not set here. Numbers outside the legacy 1-12 range
-// init() wipes on every launch; 20, 21, 25 and 30 were alert settings and are not used any more.
+// init() wipes on every launch; 20, 21, 25 and 30 were alert settings and 24 was the treat
+// threshold: none of them is used any more.
 #define PERSIST_KEY_GRAPH_HOURS 22
 #define PERSIST_KEY_STALE_MINUTES 23
-#define PERSIST_KEY_HYPO_TREAT_THRESHOLD 24
 #define PERSIST_KEY_SHOW_MEALS 26
 #define PERSIST_KEY_SHOW_HYPO 27
 #define PERSIST_KEY_SHOW_PREDICTION 28
@@ -608,7 +603,7 @@ static void status_layer_update_proc(Layer *layer, GContext *ctx) {
     // The decision word plus p_low as its confidence number, rather than one bare percentage:
     // treat_pct alone also folds in overtreatment risk, which reads as ambiguous ("69%... of
     // what?") on its own. p_low directly answers "how likely do I need to treat". Only shown at
-    // the treat threshold (prv_hypo_banner_shown); a sub-threshold score shows nothing at all.
+    // what the sender sends, which is only a score at its treat threshold.
     if (prv_hypo_banner_shown()) {
         char hypo_text[16];
         snprintf(hypo_text, sizeof(hypo_text), "TREAT %u%%", (unsigned)s_hypo_p_low);
@@ -1743,19 +1738,17 @@ static void handle_dictionary(DictionaryIterator *iter, void *context) {
     // it does send.
     Tuple *graph_hours_tuple = dict_find(iter, MESSAGE_KEY_GraphHours);
     Tuple *stale_minutes_tuple = dict_find(iter, MESSAGE_KEY_StaleMinutes);
-    Tuple *hypo_threshold_tuple = dict_find(iter, MESSAGE_KEY_HypoTreatThreshold);
     Tuple *iob_include_basal_tuple = dict_find(iter, MESSAGE_KEY_IobIncludeBasal);
     Tuple *show_meals_tuple = dict_find(iter, MESSAGE_KEY_ShowMeals);
     Tuple *show_hypo_tuple = dict_find(iter, MESSAGE_KEY_ShowHypo);
     Tuple *show_prediction_tuple = dict_find(iter, MESSAGE_KEY_ShowPrediction);
     Tuple *show_trend_tuple = dict_find(iter, MESSAGE_KEY_ShowTrend);
     Tuple *show_bg_entries_tuple = dict_find(iter, MESSAGE_KEY_ShowBgEntries);
-    if (graph_hours_tuple || stale_minutes_tuple || hypo_threshold_tuple ||
+    if (graph_hours_tuple || stale_minutes_tuple ||
         iob_include_basal_tuple || show_meals_tuple || show_hypo_tuple || show_prediction_tuple ||
         show_trend_tuple || show_bg_entries_tuple) {
         s_graph_hours = (uint8_t)prv_tuple_uint32(graph_hours_tuple, s_graph_hours);
         s_stale_minutes = (uint8_t)prv_tuple_uint32(stale_minutes_tuple, s_stale_minutes);
-        s_hypo_treat_threshold = (uint8_t)prv_tuple_uint32(hypo_threshold_tuple, s_hypo_treat_threshold);
         s_iob_include_basal = prv_tuple_bool(iob_include_basal_tuple, s_iob_include_basal);
         s_show_meals = prv_tuple_bool(show_meals_tuple, s_show_meals);
         s_show_hypo = prv_tuple_bool(show_hypo_tuple, s_show_hypo);
@@ -1765,7 +1758,6 @@ static void handle_dictionary(DictionaryIterator *iter, void *context) {
 
         persist_write_int(PERSIST_KEY_GRAPH_HOURS, s_graph_hours);
         persist_write_int(PERSIST_KEY_STALE_MINUTES, s_stale_minutes);
-        persist_write_int(PERSIST_KEY_HYPO_TREAT_THRESHOLD, s_hypo_treat_threshold);
         persist_write_bool(PERSIST_KEY_IOB_INCLUDE_BASAL, s_iob_include_basal);
         persist_write_bool(PERSIST_KEY_SHOW_MEALS, s_show_meals);
         persist_write_bool(PERSIST_KEY_SHOW_HYPO, s_show_hypo);
@@ -1801,9 +1793,9 @@ static void handle_dictionary(DictionaryIterator *iter, void *context) {
         prv_layout_graph();
         send_capability_announcement(); // relay to the firmware right away, not on the next poll
         APP_LOG(APP_LOG_LEVEL_INFO,
-                "settings applied: graph=%uh stale=%um hypo(thr=%u%%) iob_basal=%d "
+                "settings applied: graph=%uh stale=%um iob_basal=%d "
                 "show(meal=%d hypo=%d pred=%d trend=%d bg=%d)",
-                s_graph_hours, s_stale_minutes, s_hypo_treat_threshold, s_iob_include_basal,
+                s_graph_hours, s_stale_minutes, s_iob_include_basal,
                 s_show_meals, s_show_hypo, s_show_prediction, s_show_trend, s_show_bg_entries);
     }
 
@@ -2218,8 +2210,6 @@ static void init(void) {
         s_graph_hours = (uint8_t)persist_read_int(PERSIST_KEY_GRAPH_HOURS);
     if (persist_exists(PERSIST_KEY_STALE_MINUTES))
         s_stale_minutes = (uint8_t)persist_read_int(PERSIST_KEY_STALE_MINUTES);
-    if (persist_exists(PERSIST_KEY_HYPO_TREAT_THRESHOLD))
-        s_hypo_treat_threshold = (uint8_t)persist_read_int(PERSIST_KEY_HYPO_TREAT_THRESHOLD);
     if (persist_exists(PERSIST_KEY_IOB_INCLUDE_BASAL))
         s_iob_include_basal = persist_read_bool(PERSIST_KEY_IOB_INCLUDE_BASAL);
     if (persist_exists(PERSIST_KEY_SHOW_MEALS))

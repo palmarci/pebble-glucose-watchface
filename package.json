@@ -11,7 +11,7 @@
     "sdkVersion": "3",
     "enableMultiJS": true,
     "capabilities": ["configurable"],
-    "messageKeys": ["GraphHours", "StaleMinutes", "HypoTreatThreshold", "IobIncludeBasal", "ShowMeals", "ShowHypo", "ShowPrediction", "ShowTrend", "ShowBgEntries", "ExportCursor", "ExportUrl", "ExportToken"],
+    "messageKeys": ["GraphHours", "StaleMinutes", "IobIncludeBasal", "ShowMeals", "ShowHypo", "ShowPrediction", "ShowTrend", "ShowBgEntries", "ExportCursor", "ExportUrl", "ExportToken"],
     "targetPlatforms": [
       "aplite",
       "basalt",

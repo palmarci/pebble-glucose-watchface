@@ -44,18 +44,7 @@ module.exports = [
   },
   {
     "type": "text",
-    "defaultValue": "The TREAT band under the graph, from the on-watch hypo model. The model and its pop-up alert are switched in the MiniMed app on the watch."
-  },
-  {
-    "type": "slider",
-    "messageKey": "HypoTreatThreshold",
-    "label": "TREAT threshold (%)",
-    "description": "Lower catches more real lows but flags more false alarms; higher is the " +
-      "opposite. 32% is the model's own validated cutoff -- change it only if you have a reason to.",
-    "min": 10,
-    "max": 90,
-    "step": 1,
-    "defaultValue": 32
+    "defaultValue": "The TREAT band under the graph, from the on-watch hypo model. The model and its pop-up alert are switched in the MiniMed app on the watch. The band shows together with the alert, at the same score."
   },
   {
     "type": "heading",
