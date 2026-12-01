@@ -6,7 +6,7 @@
   "private": true,
   "dependencies": {},
   "pebble": {
-    "displayName": "Morten's Glucose",
+    "displayName": "Marci's Glucose",
     "uuid": "567a3f6e-97d0-4f3a-b63f-916a8213d284",
     "sdkVersion": "3",
     "enableMultiJS": true,
@@ -23,15 +23,6 @@
     ],
     "watchapp": {
       "watchface": true
-    },
-    "companionApp": {
-      "android": {
-        "url": "https://github.com/mortenfyhn/pebble-glucose-watchface",
-        "apps": [
-          { "package": "com.eveningoutpost.dexdrip" },
-          { "package": "com.mortenfyhn.minimedpebble" }
-        ]
-      }
     },
     "resources": {
       "media": []
