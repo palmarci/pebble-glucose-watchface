@@ -1849,15 +1849,21 @@ static void handle_dictionary(DictionaryIterator *iter, void *context) {
     Tuple *status_tuple = dict_find(iter, KEY_STATUS_STRING);
     if (status_tuple) {
         STRCPY(s_status_string, status_tuple->value->cstring);
+        // The watch raises its own alerts for an expiring sensor and an old infusion set; an
+        // older sender also puts them here as a status line, which this face does not show.
+        if (strcmp(s_status_string, "SENSOR") == 0 ||
+            strncmp(s_status_string, "INF SET", 7) == 0) {
+            s_status_string[0] = '\0';
+        }
 
         Tuple *status_start_tuple = dict_find(iter, KEY_STATUS_START);
         s_status_start = 0;
-        if (status_start_tuple) {
+        if (status_start_tuple && s_status_string[0] != '\0') {
             s_status_start = status_start_tuple->value->uint32;
         }
         Tuple *status_end_tuple = dict_find(iter, KEY_STATUS_END);
         s_status_end = 0;
-        if (status_end_tuple) {
+        if (status_end_tuple && s_status_string[0] != '\0') {
             s_status_end = status_end_tuple->value->uint32;
         }
 
