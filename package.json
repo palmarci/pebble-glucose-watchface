@@ -7,7 +7,7 @@
   "dependencies": {},
   "pebble": {
     "displayName": "Marci's Glucose",
-    "uuid": "567a3f6e-97d0-4f3a-b63f-916a8213d284",
+    "uuid": "c7d5ce33-9079-420f-a80c-e53424c672fc",
     "sdkVersion": "3",
     "enableMultiJS": true,
     "capabilities": ["configurable"],
