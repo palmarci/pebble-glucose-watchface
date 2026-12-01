@@ -107,8 +107,8 @@ module.exports = [
   {
     "type": "text",
     "defaultValue": "Sends the pump's raw history records to your own server (minimed-history-api). " +
-      "Leave the server empty to keep it off. The records are read from the pump by the watch; " +
-      "this phone only passes them on."
+      "Leave the server empty to keep it off. These four fields stay on this phone: they are " +
+      "not sent to the watch."
   },
   {
     "type": "input",

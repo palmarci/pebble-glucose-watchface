@@ -17,6 +17,26 @@ var CURSOR_RETRIES = 3;
 
 var busy = false;
 
+// Clay sends every setting of its page to the watch when the page is saved. The export settings
+// are for this script only, so they are taken out of that message (the token in particular).
+var PHONE_ONLY_KEYS = ['ExportUrl', 'ExportToken', 'ExportDevice', 'ExportTimezone'];
+var sendAppMessage = Pebble.sendAppMessage;
+Pebble.sendAppMessage = function (message, onAck, onNack) {
+  var kept = {};
+  var dropped = 0;
+  Object.keys(message || {}).forEach(function (key) {
+    if (PHONE_ONLY_KEYS.indexOf(key) === -1) {
+      kept[key] = message[key];
+    } else {
+      dropped++;
+    }
+  });
+  if (dropped > 0 && Object.keys(kept).length === 0) {
+    return;
+  }
+  return sendAppMessage.call(Pebble, dropped > 0 ? kept : message, onAck, onNack);
+};
+
 function settings() {
   try {
     return JSON.parse(localStorage.getItem('clay-settings')) || {};
