@@ -522,16 +522,22 @@ static void prv_sync_arc(GContext *ctx, GPoint c, int16_t r, int deg_from, int d
 
 static void prv_draw_sync_icon(GContext *ctx, GPoint center) {
     const bool error = s_export_state == EXPORT_ERROR;
-    const GColor color = PBL_IF_COLOR_ELSE(error ? COLOR_PUMP_OFFLINE : COLOR_FG, COLOR_FG);
+#ifdef PBL_COLOR
+    const GColor color = error ? COLOR_PUMP_OFFLINE : COLOR_FG; // red says it
+#else
+    const GColor color = COLOR_FG;
+    if (error) {
+        // No red here: the icon moves left and a dot beside it marks the failure.
+        center.x -= 4;
+        graphics_context_set_fill_color(ctx, color);
+        graphics_fill_circle(ctx, GPoint(center.x + 11, center.y), 2);
+    }
+#endif
     graphics_context_set_stroke_color(ctx, color);
     graphics_context_set_fill_color(ctx, color);
     graphics_context_set_stroke_width(ctx, 2);
     prv_sync_arc(ctx, center, 6, 20, 130);
     prv_sync_arc(ctx, center, 6, 200, 310);
-    if (error) {
-        // A dot in the corner marks the failure, so it shows on a black and white display too.
-        graphics_fill_circle(ctx, GPoint(center.x + 7, center.y + 6), 2);
-    }
 }
 
 static void pump_layer_update_proc(Layer *layer, GContext *ctx) {
