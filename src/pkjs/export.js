@@ -19,7 +19,7 @@ var busy = false;
 
 // Clay sends every setting of its page to the watch when the page is saved. The export settings
 // are for this script only, so they are taken out of that message (the token in particular).
-var PHONE_ONLY_KEYS = ['ExportUrl', 'ExportToken', 'ExportDevice', 'ExportTimezone'];
+var PHONE_ONLY_KEYS = ['ExportUrl', 'ExportToken'];
 var sendAppMessage = Pebble.sendAppMessage;
 Pebble.sendAppMessage = function (message, onAck, onNack) {
   var kept = {};
@@ -49,16 +49,20 @@ function config() {
   var s = settings();
   var url = String(s.ExportUrl || '').replace(/\/+$/, '');
   var token = String(s.ExportToken || '');
-  var device = String(s.ExportDevice || '').trim();
-  if (!url || !token || !device) {
+  if (!url || !token) {
     return null;
   }
-  return {
-    url: url,
-    token: token,
-    device: device,
-    tz: String(s.ExportTimezone || '').trim() || 'Europe/Budapest'
-  };
+  return { url: url, token: token };
+}
+
+// The phone's time zone, if its JavaScript can tell. The server needs it only for the daylight
+// saving changes inside a long stretch of history; without it the offset of the anchor is used.
+function phoneZone() {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+  } catch (e) {
+    return undefined;
+  }
 }
 
 function request(cfg, method, path, body, done) {
@@ -98,7 +102,7 @@ function fetchCursor() {
     return;
   }
   busy = true;
-  request(cfg, 'GET', '/v1/cursor?device=' + encodeURIComponent(cfg.device), null,
+  request(cfg, 'GET', '/v1/cursor', null,
     function (status, json) {
       busy = false;
       if (status === 200 && json) {
@@ -149,9 +153,9 @@ function handleBatch(bytes) {
   if (!cfg || !batch || busy) {
     return; // the firmware sends the batch again
   }
-  var body = { v: 1, device: cfg.device, source: 'watch', records: batch.records };
+  var body = { v: 1, source: 'watch', records: batch.records };
   if (batch.pumpSecs && batch.utc) {
-    body.anchor = { pump_local: pumpLocal(batch.pumpSecs), utc: batch.utc, tz: cfg.tz };
+    body.anchor = { pump_local: pumpLocal(batch.pumpSecs), utc: batch.utc, tz: phoneZone() };
   }
   busy = true;
   request(cfg, 'POST', '/v1/ingest/history', body, function (status, json) {

@@ -107,7 +107,7 @@ module.exports = [
   {
     "type": "text",
     "defaultValue": "Sends the pump's raw history records to your own server (minimed-history-api). " +
-      "Leave the server empty to keep it off. These four fields stay on this phone: they are " +
+      "Leave the server empty to keep it off. These two fields stay on this phone: they are " +
       "not sent to the watch."
   },
   {
@@ -124,21 +124,6 @@ module.exports = [
     "label": "Token",
     "defaultValue": "",
     "attributes": { "type": "password", "autocapitalize": "off", "autocorrect": "off" }
-  },
-  {
-    "type": "input",
-    "messageKey": "ExportDevice",
-    "label": "Pump serial number",
-    "defaultValue": "",
-    "attributes": { "autocapitalize": "characters", "autocorrect": "off" }
-  },
-  {
-    "type": "input",
-    "messageKey": "ExportTimezone",
-    "label": "Time zone",
-    "description": "The pump's clock has no time zone. Name from the IANA list.",
-    "defaultValue": "Europe/Budapest",
-    "attributes": { "autocapitalize": "off", "autocorrect": "off" }
   },
   {
     "type": "submit",
