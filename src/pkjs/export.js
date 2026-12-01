@@ -24,9 +24,17 @@ var busy = false;
 var syncState = STATE_IDLE;
 var idleTimer = null;
 
-// Clay sends every setting of its page to the watch when the page is saved. The export settings
-// are for this script only, so they are taken out of that message (the token in particular).
-var PHONE_ONLY_KEYS = ['ExportUrl', 'ExportToken'];
+// Clay sends every setting of its page to the watch when the page is saved, under the numbers of
+// the message keys. The export settings are for this script only, so they are taken out of that
+// message (the token in particular). The names are listed too, for a message sent by name.
+var messageKeys = require('message_keys');
+var PHONE_ONLY_KEYS = ['ExportUrl', 'ExportToken'].reduce(function (keys, name) {
+  keys.push(name);
+  if (messageKeys[name] !== undefined) {
+    keys.push(String(messageKeys[name]));
+  }
+  return keys;
+}, []);
 var sendAppMessage = Pebble.sendAppMessage;
 Pebble.sendAppMessage = function (message, onAck, onNack) {
   var kept = {};
