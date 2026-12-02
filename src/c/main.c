@@ -222,6 +222,9 @@ static bool s_show_prediction = true;
 static bool s_show_trend = true;
 static bool s_show_bg_entries = true;
 
+// The unit of the numbers the sender writes as text (KEY_GLUCOSE_UNIT); the peak label follows it.
+static bool s_unit_mgdl = false;
+
 // History export: the phone side (src/pkjs) sends the history server's newest sequence number, and
 // the announcement relays it to the firmware, which then reads the pump's log after it. The
 // capability is announced once the phone side has asked for it, so a watchface without a server
@@ -800,13 +803,17 @@ static void update_axis_max(void) {
     s_axis_min = bottom;
 }
 
-// A wire value as mmol/L text: whole numbers bare ("10"), otherwise one decimal ("7.4"). Same
-// conversion constant as the firmware, so it matches the pump's own display.
+// A wire value as mmol/L text: whole numbers bare ("10"), otherwise one decimal ("7.4"), or whole
+// mg/dL. Same conversion constant as the firmware, so it matches the pump's own display.
 static int wire_to_tenths(int wire) {
     return (wire * 2 * 100000 + 90091) / 180182;
 }
 
-static void format_mmol(char *out, size_t size, int wire) {
+static void format_glucose(char *out, size_t size, int wire) {
+    if (s_unit_mgdl) {
+        snprintf(out, size, "%d", wire * 2);
+        return;
+    }
     const int tenths = wire_to_tenths(wire);
     if (tenths % 10 == 0)
         snprintf(out, size, "%d", tenths / 10);
@@ -1293,7 +1300,7 @@ static void draw_peak_label(GContext *ctx, GRect bounds) {
     prv_register_glyph(box); // nothing draws after this yet, but keep the registry complete
 
     char text[8];
-    format_mmol(text, sizeof(text), s_graph_bg_values[hi]);
+    format_glucose(text, sizeof(text), s_graph_bg_values[hi]);
     graphics_context_set_text_color(ctx, COLOR_FG);
     graphics_draw_text(ctx, text, fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD), box,
                        GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
@@ -1919,6 +1926,18 @@ static void handle_dictionary(DictionaryIterator *iter, void *context) {
         update_pump_indicator();
     }
 
+    // The unit of the glucose numbers, from the firmware. Not persisted: the firmware sends it
+    // with every state push.
+    Tuple *unit_tuple = dict_find(iter, KEY_GLUCOSE_UNIT);
+    if (unit_tuple) {
+        const bool mgdl = unit_tuple->value->uint8 == GLUCOSE_UNIT_MGDL;
+        if (mgdl != s_unit_mgdl) {
+            s_unit_mgdl = mgdl;
+            if (s_graph_layer)
+                layer_mark_dirty(s_graph_layer);
+        }
+    }
+
     // The history export's state, from the firmware, for the sync icon. Not persisted: the
     // firmware sends it with every state push.
     Tuple *export_tuple = dict_find(iter, KEY_EXPORT_STATE);
@@ -2056,7 +2075,7 @@ static void send_capability_announcement(void) {
     // no point asking the sender for data nobody will show; it also saves it the work.
     uint32_t caps =
         CAP_BG | CAP_IOB | CAP_STATUS | CAP_PUMP_CONNECTED | CAP_PUMP_LINK_STATE | CAP_IOB_TOTAL |
-        CAP_HYPO;
+        CAP_HYPO | CAP_GLUCOSE_UNIT;
     if (s_show_trend) caps |= CAP_TREND_ARROW;
     if (s_show_meals) caps |= CAP_MEAL | CAP_MEAL_LIST;
     if (s_show_bg_entries) caps |= CAP_BG_ENTRIES;
