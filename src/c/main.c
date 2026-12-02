@@ -213,6 +213,9 @@ static bool prv_hypo_banner_shown(void) {
 #define PERSIST_KEY_SHOW_TREND 29
 #define PERSIST_KEY_IOB_INCLUDE_BASAL 31
 #define PERSIST_KEY_SHOW_BG_ENTRIES 32
+#define PERSIST_KEY_DATE_FORMAT 33
+#define PERSIST_KEY_TIME_FORMAT 34
+#define PERSIST_KEY_SHOW_WEEK 35
 
 // Feature toggles: whether to ask the sender for this data at all (send_capability_announcement)
 // and show it if it arrives anyway (an in-flight push from before the toggle changed). All default
@@ -221,6 +224,18 @@ static bool s_show_meals = true;
 static bool s_show_prediction = true;
 static bool s_show_trend = true;
 static bool s_show_bg_entries = true;
+
+// Clock display (Settings page). The date format defaults to the long weekday where the build
+// asks for it (FULL_WEEKDAY_DATE in local_defines.txt, see wscript).
+enum { DATE_SHORT_WEEK = 0, DATE_LONG_WEEKDAY = 1, DATE_DAY_MONTH = 2, DATE_ISO = 3, DATE_HIDDEN = 4 };
+enum { TIME_FOLLOW_WATCH = 0, TIME_24H = 1, TIME_12H = 2 };
+#ifdef FULL_WEEKDAY_DATE
+static uint8_t s_date_format = DATE_LONG_WEEKDAY;
+#else
+static uint8_t s_date_format = DATE_SHORT_WEEK;
+#endif
+static uint8_t s_time_format = TIME_FOLLOW_WATCH;
+static bool s_show_week = true;
 
 // The unit of the numbers the sender writes as text (KEY_GLUCOSE_UNIT); the peak label follows it.
 static bool s_unit_mgdl = false;
@@ -259,7 +274,7 @@ static uint8_t s_graph_low_line = 36;               // 4.0 mmol/L
 static char s_ago_display[16];
 static char s_iob_display[12];
 static char s_time_display[8];
-static char s_date_display[16];
+static char s_date_display[20];
 static char s_status_display[sizeof(s_status_string) + 6]; // status plus " hh:mm"
 
 static void safe_strncpy(char *dst, const char *src, size_t dst_size) {
@@ -624,30 +639,87 @@ static void update_trend_indicator(void) {
     update_bg_trend_layout();
 }
 
+// The small "AM"/"PM" beside the time in the 12-hour style; the time's own font has digits only.
+static TextLayer *s_ampm_layer;
+static char s_ampm_display[3];
+static int16_t s_time_y;
+#define TIME_BOX_H 42
+#define AMPM_W 24
+#define AMPM_GAP 2
+
+static bool prv_use_24h(void) {
+    return s_time_format == TIME_24H || (s_time_format == TIME_FOLLOW_WATCH && clock_is_24h_style());
+}
+
+// Centres the time and, in the 12-hour style, the AM/PM beside it as one group.
+static void prv_place_time(bool show_ampm) {
+    const int16_t full_w = PBL_DISPLAY_WIDTH;
+    if (!show_ampm) {
+        layer_set_frame(text_layer_get_layer(s_time_layer), GRect(0, s_time_y, full_w, TIME_BOX_H));
+        text_layer_set_text_alignment(s_time_layer, GTextAlignmentCenter);
+        layer_set_hidden(text_layer_get_layer(s_ampm_layer), true);
+        return;
+    }
+    const GSize size = graphics_text_layout_get_content_size(
+        s_time_display, fonts_get_system_font(FONT_TIME), GRect(0, 0, full_w, TIME_BOX_H),
+        GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft);
+    const int16_t group_w = size.w + AMPM_GAP + AMPM_W;
+    const int16_t x = (full_w - group_w) / 2;
+    layer_set_frame(text_layer_get_layer(s_time_layer), GRect(x, s_time_y, size.w + 4, TIME_BOX_H));
+    text_layer_set_text_alignment(s_time_layer, GTextAlignmentLeft);
+    // Level with the bottom of the digits.
+    layer_set_frame(text_layer_get_layer(s_ampm_layer),
+                    GRect(x + size.w + AMPM_GAP, s_time_y + TIME_BOX_H - 26, AMPM_W, 20));
+    layer_set_hidden(text_layer_get_layer(s_ampm_layer), false);
+}
+
 static void update_time_and_date(void) {
     time_t now = time(NULL);
     struct tm *time = localtime(&now);
 
-    strftime(s_time_display, sizeof(s_time_display), clock_is_24h_style() ? "%H:%M" : "%I:%M", time);
-
-#ifdef FULL_WEEKDAY_DATE
-    // "Wednesday, 16" (set in local_defines.txt, see wscript)
-    strftime(s_date_display, sizeof(s_date_display), "%A, %d", time);
-#else
-    if (time->tm_mday < 10) {
-        // %e = " 9" with a space or "10"
-        strftime(s_date_display, sizeof(s_date_display), "%a%e   W%V", time);
+    const bool use_24h = prv_use_24h();
+    if (use_24h) {
+        strftime(s_time_display, sizeof(s_time_display), "%H:%M", time);
+        s_ampm_display[0] = '\0';
     } else {
-        // %d = "09" with a zero, or "10"
-        strftime(s_date_display, sizeof(s_date_display), "%a %d   W%V", time);
+        // 12-hour: no leading zero ("9:05"), the suffix in its own layer.
+        const int hour12 = time->tm_hour % 12 == 0 ? 12 : time->tm_hour % 12;
+        snprintf(s_time_display, sizeof(s_time_display), "%d:%02d", hour12, time->tm_min);
+        snprintf(s_ampm_display, sizeof(s_ampm_display), "%s", time->tm_hour < 12 ? "AM" : "PM");
     }
-#endif
+
+    switch (s_date_format) {
+        case DATE_LONG_WEEKDAY:
+            // "Wednesday, 16"
+            strftime(s_date_display, sizeof(s_date_display), "%A, %d", time);
+            break;
+        case DATE_DAY_MONTH:
+            strftime(s_date_display, sizeof(s_date_display), "%d %b", time);
+            break;
+        case DATE_ISO:
+            strftime(s_date_display, sizeof(s_date_display), "%Y-%m-%d", time);
+            break;
+        case DATE_HIDDEN:
+            s_date_display[0] = '\0';
+            break;
+        default:
+            // "Wed 02", a space in place of the zero for single digits: " 9"
+            strftime(s_date_display, sizeof(s_date_display), time->tm_mday < 10 ? "%a%e" : "%a %d", time);
+            break;
+    }
+    if (s_show_week && s_date_format != DATE_LONG_WEEKDAY && s_date_format != DATE_HIDDEN) {
+        const size_t len = strlen(s_date_display);
+        strftime(s_date_display + len, sizeof(s_date_display) - len, "   W%V", time);
+    }
 
     // Guarded for the same reason as the BG/ago/IOB layers: the tick is subscribed before
     // window_load creates the layers, so a tick landing in the launch gap would hit
     // text_layer_set_text(NULL,..) and hard-fault. window_load re-renders, so nothing is lost.
-    if (s_time_layer)
+    if (s_time_layer && s_ampm_layer) {
         text_layer_set_text(s_time_layer, s_time_display);
+        text_layer_set_text(s_ampm_layer, s_ampm_display);
+        prv_place_time(s_ampm_display[0] != '\0');
+    }
     if (s_date_layer)
         text_layer_set_text(s_date_layer, s_date_display);
 }
@@ -1813,16 +1885,24 @@ static void handle_dictionary(DictionaryIterator *iter, void *context) {
     Tuple *show_meals_tuple = dict_find(iter, MESSAGE_KEY_ShowMeals);
     Tuple *show_prediction_tuple = dict_find(iter, MESSAGE_KEY_ShowPrediction);
     Tuple *show_trend_tuple = dict_find(iter, MESSAGE_KEY_ShowTrend);
+    Tuple *date_format_tuple = dict_find(iter, MESSAGE_KEY_DateFormat);
+    Tuple *time_format_tuple = dict_find(iter, MESSAGE_KEY_TimeFormat);
+    Tuple *show_week_tuple = dict_find(iter, MESSAGE_KEY_ShowWeek);
     Tuple *show_bg_entries_tuple = dict_find(iter, MESSAGE_KEY_ShowBgEntries);
     if (graph_hours_tuple || stale_minutes_tuple ||
         iob_include_basal_tuple || show_meals_tuple || show_prediction_tuple ||
-        show_trend_tuple || show_bg_entries_tuple) {
+        show_trend_tuple || show_bg_entries_tuple || date_format_tuple || time_format_tuple || show_week_tuple) {
         s_graph_hours = (uint8_t)prv_tuple_uint32(graph_hours_tuple, s_graph_hours);
         s_stale_minutes = (uint8_t)prv_tuple_uint32(stale_minutes_tuple, s_stale_minutes);
         s_iob_include_basal = prv_tuple_bool(iob_include_basal_tuple, s_iob_include_basal);
         s_show_meals = prv_tuple_bool(show_meals_tuple, s_show_meals);
         s_show_prediction = prv_tuple_bool(show_prediction_tuple, s_show_prediction);
         s_show_trend = prv_tuple_bool(show_trend_tuple, s_show_trend);
+        s_date_format = (uint8_t)prv_tuple_uint32(date_format_tuple, s_date_format);
+        s_time_format = (uint8_t)prv_tuple_uint32(time_format_tuple, s_time_format);
+        if (s_date_format > DATE_HIDDEN) s_date_format = DATE_SHORT_WEEK;
+        if (s_time_format > TIME_12H) s_time_format = TIME_FOLLOW_WATCH;
+        s_show_week = prv_tuple_bool(show_week_tuple, s_show_week);
         s_show_bg_entries = prv_tuple_bool(show_bg_entries_tuple, s_show_bg_entries);
 
         persist_write_int(PERSIST_KEY_GRAPH_HOURS, s_graph_hours);
@@ -1831,6 +1911,10 @@ static void handle_dictionary(DictionaryIterator *iter, void *context) {
         persist_write_bool(PERSIST_KEY_SHOW_MEALS, s_show_meals);
         persist_write_bool(PERSIST_KEY_SHOW_PREDICTION, s_show_prediction);
         persist_write_bool(PERSIST_KEY_SHOW_TREND, s_show_trend);
+        persist_write_int(PERSIST_KEY_DATE_FORMAT, s_date_format);
+        persist_write_int(PERSIST_KEY_TIME_FORMAT, s_time_format);
+        persist_write_bool(PERSIST_KEY_SHOW_WEEK, s_show_week);
+        update_time_and_date();
         persist_write_bool(PERSIST_KEY_SHOW_BG_ENTRIES, s_show_bg_entries);
 
         // Apply disabled features immediately, rather than waiting for the sender to notice its
@@ -2271,10 +2355,14 @@ static void window_load(Window *window) {
 
     // --- Time ----------------------------------------------------------------
     {
-        const int h = 42;
+        const int h = TIME_BOX_H;
         const int y = time_y;
+        s_time_y = (int16_t)y;
         s_time_layer =
             make_text_layer(root, GRect(0, y, PBL_DISPLAY_WIDTH, h), FONT_TIME, GTextAlignmentCenter);
+        s_ampm_layer = make_text_layer(root, GRect(0, y, AMPM_W, 20), FONT_KEY_GOTHIC_18_BOLD,
+                                       GTextAlignmentLeft);
+        layer_set_hidden(text_layer_get_layer(s_ampm_layer), true);
 
         // add_debug_outline(GRect(0, y, PBL_DISPLAY_WIDTH, h));
     }
@@ -2296,6 +2384,8 @@ static void window_unload(Window *window) {
     text_layer_destroy(s_ago_layer);
     text_layer_destroy(s_iob_layer);
     layer_destroy(s_status_layer);
+    text_layer_destroy(s_ampm_layer);
+    s_ampm_layer = NULL;
     text_layer_destroy(s_time_layer);
     text_layer_destroy(s_date_layer);
     layer_destroy(s_graph_layer);
@@ -2332,6 +2422,16 @@ static void init(void) {
         s_show_prediction = persist_read_bool(PERSIST_KEY_SHOW_PREDICTION);
     if (persist_exists(PERSIST_KEY_SHOW_TREND))
         s_show_trend = persist_read_bool(PERSIST_KEY_SHOW_TREND);
+    if (persist_exists(PERSIST_KEY_DATE_FORMAT)) {
+        s_date_format = (uint8_t)persist_read_int(PERSIST_KEY_DATE_FORMAT);
+        if (s_date_format > DATE_HIDDEN) s_date_format = DATE_SHORT_WEEK;
+    }
+    if (persist_exists(PERSIST_KEY_SHOW_WEEK))
+        s_show_week = persist_read_bool(PERSIST_KEY_SHOW_WEEK);
+    if (persist_exists(PERSIST_KEY_TIME_FORMAT)) {
+        s_time_format = (uint8_t)persist_read_int(PERSIST_KEY_TIME_FORMAT);
+        if (s_time_format > TIME_12H) s_time_format = TIME_FOLLOW_WATCH;
+    }
 
     app_message_register_inbox_received(handle_dictionary);
     app_message_register_inbox_dropped(inbox_dropped_callback);

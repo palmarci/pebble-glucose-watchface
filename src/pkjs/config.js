@@ -16,6 +16,43 @@ module.exports = [
   },
   {
     "type": "heading",
+    "defaultValue": "Clock"
+  },
+  {
+    "type": "select",
+    "messageKey": "TimeFormat",
+    "label": "Time",
+    "description": "How the time is written.",
+    "defaultValue": 0,
+    "options": [
+      { "label": "Follow the watch setting", "value": 0 },
+      { "label": "24-hour (13:05)", "value": 1 },
+      { "label": "12-hour with AM/PM (1:05 PM)", "value": 2 }
+    ]
+  },
+  {
+    "type": "select",
+    "messageKey": "DateFormat",
+    "label": "Date",
+    "description": "How the date is written.",
+    "defaultValue": 0,
+    "options": [
+      { "label": "Wed 02", "value": 0 },
+      { "label": "Wednesday, 02", "value": 1 },
+      { "label": "02 Dec", "value": 2 },
+      { "label": "2026-12-02", "value": 3 },
+      { "label": "Hidden", "value": 4 }
+    ]
+  },
+  {
+    "type": "toggle",
+    "messageKey": "ShowWeek",
+    "label": "Calendar week",
+    "description": "The week number after the date (W49). The long weekday format has no room for it.",
+    "defaultValue": true
+  },
+  {
+    "type": "heading",
     "defaultValue": "Graph"
   },
   {

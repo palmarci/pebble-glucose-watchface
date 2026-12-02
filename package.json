@@ -11,7 +11,7 @@
     "sdkVersion": "3",
     "enableMultiJS": true,
     "capabilities": ["configurable"],
-    "messageKeys": ["GraphHours", "StaleMinutes", "IobIncludeBasal", "ShowMeals", "ShowPrediction", "ShowTrend", "ShowBgEntries", "ExportCursor", "ExportUrl", "ExportToken"],
+    "messageKeys": ["GraphHours", "StaleMinutes", "IobIncludeBasal", "ShowMeals", "DateFormat", "TimeFormat", "ShowWeek", "ShowPrediction", "ShowTrend", "ShowBgEntries", "ExportCursor", "ExportUrl", "ExportToken"],
     "targetPlatforms": [
       "aplite",
       "basalt",
