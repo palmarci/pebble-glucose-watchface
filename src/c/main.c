@@ -1541,8 +1541,21 @@ static void draw_projection(GContext *ctx, GRect bounds) {
 #define MEAL_ICON_H 11
 #define MEAL_TEXT_W 34
 
-static void draw_meal_fork(GContext *ctx, int x) {
-    const int y = GRAPH_PAD_TOP + 1; // top of the band: the bottom is under the status strip
+// Returns the y it drew at: the top of the band, unless the trace passes through that spot (a reading
+// near the high line); then the first free spot below it. Only y moves, so the x still says when.
+static int draw_meal_fork(GContext *ctx, GRect bounds, int x) {
+    const int top_y = GRAPH_PAD_TOP + 1; // top of the band: the bottom is under the status strip
+    const int last_y = GRAPH_PAD_TOP + s_graph_band_h - MEAL_ICON_H;
+    int y = top_y;
+    for (int cand = top_y; cand <= last_y; cand += 2) {
+        const GRect box = GRect(x - 4, cand, 8, MEAL_ICON_H);
+        // The threshold lines do not count: the fork may sit over one, but not over the trace.
+        if (!prv_box_crosses_trace(bounds, box) && !prv_box_crosses_registry(box) &&
+            !prv_box_crosses_projection(bounds, box)) {
+            y = cand;
+            break;
+        }
+    }
     graphics_context_set_fill_color(ctx, PBL_IF_COLOR_ELSE(COLOR_MEAL, COLOR_FG));
     graphics_fill_rect(ctx, GRect(x - 4, y, 2, 5), 0, GCornerNone);     // tines
     graphics_fill_rect(ctx, GRect(x - 1, y, 2, 5), 0, GCornerNone);
@@ -1552,13 +1565,14 @@ static void draw_meal_fork(GContext *ctx, int x) {
     // The icon itself is fixed, but it still needs to be in the registry so a later glyph -- the
     // peak label, most often -- knows to steer around it.
     prv_register_glyph(GRect(x - 4, y, 8, MEAL_ICON_H));
+    return y;
 }
 
 // The grams label beside the fork at `x`, on the preferred side unless that side does not fit on
 // screen or (with `may_swap`) something crosses it and the other side is clear.
-static void draw_meal_label(GContext *ctx, GRect bounds, int x, const char *label, bool prefer_left,
-                            bool may_swap) {
-    const int label_y = GRAPH_PAD_TOP + 1 - 3;
+static void draw_meal_label(GContext *ctx, GRect bounds, int x, int fork_y, const char *label,
+                            bool prefer_left, bool may_swap) {
+    const int label_y = fork_y - 3;
     const GRect right_box = GRect(x + 6, label_y, MEAL_TEXT_W, 16);
     const GRect left_box = GRect(x - 6 - MEAL_TEXT_W, label_y, MEAL_TEXT_W, 16);
     const GRect candidates[] = {prefer_left ? left_box : right_box, prefer_left ? right_box : left_box};
@@ -1604,7 +1618,7 @@ static void draw_meal(GContext *ctx, GRect bounds) {
     const int graph_minutes = s_graph_hours * 60;
     const int graph_w = bounds.size.w * GRAPH_WIDTH_NUM / GRAPH_WIDTH_DEN;
 
-    int xs[MEAL_LIST_MAX];
+    int xs[MEAL_LIST_MAX], fy[MEAL_LIST_MAX];
     uint16_t grams[MEAL_LIST_MAX];
     int n = 0;
     for (uint8_t i = 0; i < s_meal_count && n < MEAL_LIST_MAX; i++) {
@@ -1613,6 +1627,9 @@ static void draw_meal(GContext *ctx, GRect bounds) {
             continue;
         }
         xs[n] = graph_w - (age_min * graph_w) / graph_minutes;
+        if (xs[n] < 4) {
+            xs[n] = 4; // keep the whole fork on screen at the oldest edge
+        }
         grams[n] = s_meal_grams[i];
         n++;
     }
@@ -1632,26 +1649,26 @@ static void draw_meal(GContext *ctx, GRect bounds) {
         const bool own_labels = first == last || (last == first + 1 && pair_fits);
         if (own_labels) {
             for (int i = first; i <= last; i++) {
-                draw_meal_fork(ctx, xs[i]);
+                fy[i] = draw_meal_fork(ctx, bounds, xs[i]);
             }
         } else {
-            draw_meal_fork(ctx, xs[last]);
+            fy[last] = draw_meal_fork(ctx, bounds, xs[last]);
         }
         if (first == last) {
             snprintf(label, sizeof(label), "%u", (unsigned)grams[first]);
-            draw_meal_label(ctx, bounds, xs[first], label, false, true);
+            draw_meal_label(ctx, bounds, xs[first], fy[first], label, false, true);
         } else if (last == first + 1 && pair_fits) {
             snprintf(label, sizeof(label), "%u", (unsigned)grams[first]);
-            draw_meal_label(ctx, bounds, xs[first], label, true, false);
+            draw_meal_label(ctx, bounds, xs[first], fy[first], label, true, false);
             snprintf(label, sizeof(label), "%u", (unsigned)grams[last]);
-            draw_meal_label(ctx, bounds, xs[last], label, false, false);
+            draw_meal_label(ctx, bounds, xs[last], fy[last], label, false, false);
         } else {
             unsigned total = 0;
             for (int i = first; i <= last; i++) {
                 total += grams[i];
             }
             snprintf(label, sizeof(label), "%u", total);
-            draw_meal_label(ctx, bounds, xs[last], label, false, false);
+            draw_meal_label(ctx, bounds, xs[last], fy[last], label, false, false);
         }
         first = last + 1;
     }
