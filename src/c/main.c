@@ -205,11 +205,10 @@ static bool prv_hypo_banner_shown(void) {
 // rather than data the sender re-supplies on every launch. Pump alert popups and the hypo alert
 // are the MiniMed app's settings on the watch, not set here. Numbers outside the legacy 1-12 range
 // init() wipes on every launch; 20, 21, 25 and 30 were alert settings and 24 was the treat
-// threshold: none of them is used any more.
+// threshold, and 27 was the hypo band toggle: none of them is used any more.
 #define PERSIST_KEY_GRAPH_HOURS 22
 #define PERSIST_KEY_STALE_MINUTES 23
 #define PERSIST_KEY_SHOW_MEALS 26
-#define PERSIST_KEY_SHOW_HYPO 27
 #define PERSIST_KEY_SHOW_PREDICTION 28
 #define PERSIST_KEY_SHOW_TREND 29
 #define PERSIST_KEY_IOB_INCLUDE_BASAL 31
@@ -219,7 +218,6 @@ static bool prv_hypo_banner_shown(void) {
 // and show it if it arrives anyway (an in-flight push from before the toggle changed). All default
 // on -- these hide existing features, not opt into new ones.
 static bool s_show_meals = true;
-static bool s_show_hypo = true;
 static bool s_show_prediction = true;
 static bool s_show_trend = true;
 static bool s_show_bg_entries = true;
@@ -1806,18 +1804,16 @@ static void handle_dictionary(DictionaryIterator *iter, void *context) {
     Tuple *stale_minutes_tuple = dict_find(iter, MESSAGE_KEY_StaleMinutes);
     Tuple *iob_include_basal_tuple = dict_find(iter, MESSAGE_KEY_IobIncludeBasal);
     Tuple *show_meals_tuple = dict_find(iter, MESSAGE_KEY_ShowMeals);
-    Tuple *show_hypo_tuple = dict_find(iter, MESSAGE_KEY_ShowHypo);
     Tuple *show_prediction_tuple = dict_find(iter, MESSAGE_KEY_ShowPrediction);
     Tuple *show_trend_tuple = dict_find(iter, MESSAGE_KEY_ShowTrend);
     Tuple *show_bg_entries_tuple = dict_find(iter, MESSAGE_KEY_ShowBgEntries);
     if (graph_hours_tuple || stale_minutes_tuple ||
-        iob_include_basal_tuple || show_meals_tuple || show_hypo_tuple || show_prediction_tuple ||
+        iob_include_basal_tuple || show_meals_tuple || show_prediction_tuple ||
         show_trend_tuple || show_bg_entries_tuple) {
         s_graph_hours = (uint8_t)prv_tuple_uint32(graph_hours_tuple, s_graph_hours);
         s_stale_minutes = (uint8_t)prv_tuple_uint32(stale_minutes_tuple, s_stale_minutes);
         s_iob_include_basal = prv_tuple_bool(iob_include_basal_tuple, s_iob_include_basal);
         s_show_meals = prv_tuple_bool(show_meals_tuple, s_show_meals);
-        s_show_hypo = prv_tuple_bool(show_hypo_tuple, s_show_hypo);
         s_show_prediction = prv_tuple_bool(show_prediction_tuple, s_show_prediction);
         s_show_trend = prv_tuple_bool(show_trend_tuple, s_show_trend);
         s_show_bg_entries = prv_tuple_bool(show_bg_entries_tuple, s_show_bg_entries);
@@ -1826,7 +1822,6 @@ static void handle_dictionary(DictionaryIterator *iter, void *context) {
         persist_write_int(PERSIST_KEY_STALE_MINUTES, s_stale_minutes);
         persist_write_bool(PERSIST_KEY_IOB_INCLUDE_BASAL, s_iob_include_basal);
         persist_write_bool(PERSIST_KEY_SHOW_MEALS, s_show_meals);
-        persist_write_bool(PERSIST_KEY_SHOW_HYPO, s_show_hypo);
         persist_write_bool(PERSIST_KEY_SHOW_PREDICTION, s_show_prediction);
         persist_write_bool(PERSIST_KEY_SHOW_TREND, s_show_trend);
         persist_write_bool(PERSIST_KEY_SHOW_BG_ENTRIES, s_show_bg_entries);
@@ -1838,9 +1833,6 @@ static void handle_dictionary(DictionaryIterator *iter, void *context) {
         }
         if (!s_show_bg_entries) {
             s_bg_entry_count = 0;
-        }
-        if (!s_show_hypo) {
-            s_hypo_valid = false;
         }
         if (!s_show_prediction) {
             s_pred_valid = false;
@@ -1860,9 +1852,9 @@ static void handle_dictionary(DictionaryIterator *iter, void *context) {
         send_capability_announcement(); // relay to the firmware right away, not on the next poll
         APP_LOG(APP_LOG_LEVEL_INFO,
                 "settings applied: graph=%uh stale=%um iob_basal=%d "
-                "show(meal=%d hypo=%d pred=%d trend=%d bg=%d)",
+                "show(meal=%d pred=%d trend=%d bg=%d)",
                 s_graph_hours, s_stale_minutes, s_iob_include_basal,
-                s_show_meals, s_show_hypo, s_show_prediction, s_show_trend, s_show_bg_entries);
+                s_show_meals, s_show_prediction, s_show_trend, s_show_bg_entries);
     }
 
     // BG and timestamp
@@ -1991,7 +1983,7 @@ static void handle_dictionary(DictionaryIterator *iter, void *context) {
     if (bg_tuple) {
         Tuple *hypo_tuple = dict_find(iter, KEY_HYPO_TREAT_PCT);
         Tuple *hypo_plow_tuple = dict_find(iter, KEY_HYPO_P_LOW_PCT);
-        const bool new_valid = s_show_hypo && (hypo_tuple != NULL);
+        const bool new_valid = (hypo_tuple != NULL);
         const uint8_t new_pct = hypo_tuple ? hypo_tuple->value->uint8 : 0;
         s_hypo_valid = new_valid;
         s_hypo_pct = new_pct;
@@ -2063,12 +2055,12 @@ static void send_capability_announcement(void) {
     // Disabled features (Settings page) drop their capability bits too, not just the local draw --
     // no point asking the sender for data nobody will show; it also saves it the work.
     uint32_t caps =
-        CAP_BG | CAP_IOB | CAP_STATUS | CAP_PUMP_CONNECTED | CAP_PUMP_LINK_STATE | CAP_IOB_TOTAL;
+        CAP_BG | CAP_IOB | CAP_STATUS | CAP_PUMP_CONNECTED | CAP_PUMP_LINK_STATE | CAP_IOB_TOTAL |
+        CAP_HYPO;
     if (s_show_trend) caps |= CAP_TREND_ARROW;
     if (s_show_meals) caps |= CAP_MEAL | CAP_MEAL_LIST;
     if (s_show_bg_entries) caps |= CAP_BG_ENTRIES;
     if (s_show_prediction) caps |= CAP_PREDICTION;
-    if (s_show_hypo) caps |= CAP_HYPO;
     if (s_export_ready) caps |= CAP_HISTORY_EXPORT;
     dict_write_uint8(iter, KEY_PROTOCOL_VERSION, PROTOCOL_VERSION);
     dict_write_uint32(iter, KEY_CAPABILITIES, caps);
@@ -2317,8 +2309,6 @@ static void init(void) {
         s_show_meals = persist_read_bool(PERSIST_KEY_SHOW_MEALS);
     if (persist_exists(PERSIST_KEY_SHOW_BG_ENTRIES))
         s_show_bg_entries = persist_read_bool(PERSIST_KEY_SHOW_BG_ENTRIES);
-    if (persist_exists(PERSIST_KEY_SHOW_HYPO))
-        s_show_hypo = persist_read_bool(PERSIST_KEY_SHOW_HYPO);
     if (persist_exists(PERSIST_KEY_SHOW_PREDICTION))
         s_show_prediction = persist_read_bool(PERSIST_KEY_SHOW_PREDICTION);
     if (persist_exists(PERSIST_KEY_SHOW_TREND))

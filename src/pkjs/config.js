@@ -40,14 +40,6 @@ module.exports = [
   },
   {
     "type": "heading",
-    "defaultValue": "Hypo band"
-  },
-  {
-    "type": "text",
-    "defaultValue": "The TREAT band under the graph, from the on-watch hypo model. The model and its pop-up alert are switched in the MiniMed app on the watch. The band shows together with the alert, at the same score."
-  },
-  {
-    "type": "heading",
     "defaultValue": "Features"
   },
   {
@@ -66,13 +58,6 @@ module.exports = [
     "messageKey": "ShowBgEntries",
     "label": "Fingerstick BGs",
     "description": "A drop on the graph for each blood glucose entered on the pump.",
-    "defaultValue": true
-  },
-  {
-    "type": "toggle",
-    "messageKey": "ShowHypo",
-    "label": "Hypo model",
-    "description": "Run the model at all: the TREAT band below the graph and the alert above. Off skips it on the watch entirely.",
     "defaultValue": true
   },
   {
