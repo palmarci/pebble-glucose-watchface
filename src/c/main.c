@@ -1848,7 +1848,7 @@ static bool prv_tuple_bool(const Tuple *t, bool fallback) {
     }
 }
 
-// Same idea as prv_tuple_bool, for a Clay slider's numeric value.
+// Same idea as prv_tuple_bool, for a Clay slider's or select's numeric value.
 static uint32_t prv_tuple_uint32(const Tuple *t, uint32_t fallback) {
     if (!t) {
         return fallback;
@@ -1858,6 +1858,9 @@ static uint32_t prv_tuple_uint32(const Tuple *t, uint32_t fallback) {
             return t->length == 1 ? t->value->uint8 : t->length == 2 ? t->value->uint16 : t->value->uint32;
         case TUPLE_INT:
             return t->length == 1 ? (uint32_t)t->value->int8 : t->length == 2 ? (uint32_t)t->value->int16 : (uint32_t)t->value->int32;
+        case TUPLE_CSTRING:
+            // A Clay select sends the option's value as text ("2").
+            return (uint32_t)atoi(t->value->cstring);
         default:
             return fallback;
     }
