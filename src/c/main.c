@@ -930,6 +930,12 @@ static void format_glucose(char *out, size_t size, int wire) {
         snprintf(out, size, "%d.%d", tenths / 10, tenths % 10);
 }
 
+// The number a wire value shows as, in the unit on display: two readings that show the same
+// number tie, whatever their wire values.
+static int prv_shown_value(int wire) {
+    return s_unit_mgdl ? wire * 2 : wire_to_tenths(wire);
+}
+
 #define PEAK_LABEL_W 26
 #define PEAK_LABEL_H 14
 #define PEAK_LABEL_GAP (STROKE_WIDTH + 4) // clearance from the peak's own point; see draw_peak_label
@@ -1375,7 +1381,7 @@ static void draw_peak_label(GContext *ctx, GRect bounds) {
     }
     int hi = first;
     for (int i = first; i < s_graph_count; i++) {
-        if (wire_to_tenths(s_graph_bg_values[i]) >= wire_to_tenths(s_graph_bg_values[hi]))
+        if (prv_shown_value(s_graph_bg_values[i]) >= prv_shown_value(s_graph_bg_values[hi]))
             hi = i;
     }
 
