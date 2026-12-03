@@ -340,8 +340,45 @@ static int minutes_ago(void) {
 // outage no message arrives to clear the display, so this is re-evaluated from the minute tick.
 static bool is_stale(void) { return has_reading() && minutes_ago() >= s_stale_minutes; }
 
-// Map the latest BG (mg/dL/2) to a display color by the high/low threshold lines.
+static int wire_to_tenths(int wire);
+
+// The reading as the sender wrote it, in that text's own steps: tenths of mmol/L for "5.6" (the
+// sender always writes a point in mmol/L), whole mg/dL for "96". False for "LO", "HI", "---" or
+// nothing. The graph's wire value (mg/dL/2, rounded) cannot tell 71 mg/dL (3.9) from 72 (4.0), so
+// the colour goes by what the number on screen says.
+static bool prv_shown_reading(int *value, bool *mmol) {
+    const char *p = s_bg_string;
+    if (*p < '0' || *p > '9') {
+        return false;
+    }
+    int whole = 0;
+    while (*p >= '0' && *p <= '9') {
+        whole = whole * 10 + (*p++ - '0');
+    }
+    *mmol = *p == '.';
+    *value = whole;
+    if (*mmol) {
+        *value = whole * 10 + ((p[1] >= '0' && p[1] <= '9') ? p[1] - '0' : 0);
+    }
+    return true;
+}
+
+// Map the latest BG to a display color by the high/low threshold lines (wire units, mg/dL/2): red
+// when the number shown is below the low line's, yellow above the high line's, green between.
 static GColor prv_bg_color(void) {
+    int shown;
+    bool mmol;
+    if (prv_shown_reading(&shown, &mmol)) {
+        const int low = mmol ? wire_to_tenths(s_graph_low_line) : s_graph_low_line * 2;
+        const int high = mmol ? wire_to_tenths(s_graph_high_line) : s_graph_high_line * 2;
+        return shown < low ? COLOR_BG_LOW : (shown > high ? COLOR_BG_HIGH : COLOR_BG_OK);
+    }
+    if (strcmp(s_bg_string, "LO") == 0) {
+        return COLOR_BG_LOW;
+    }
+    if (strcmp(s_bg_string, "HI") == 0) {
+        return COLOR_BG_HIGH;
+    }
     if (s_graph_count == 0) {
         return COLOR_FG;
     }
