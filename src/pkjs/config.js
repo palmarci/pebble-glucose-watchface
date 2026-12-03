@@ -4,29 +4,6 @@
 module.exports = [
   {
     "type": "heading",
-    "defaultValue": "Pump alert popups"
-  },
-  {
-    "type": "text",
-    "defaultValue": "Which pump alarms/alerts should vibrate and pop up on the watch. The pump " +
-      "itself still alarms regardless of what's picked here -- this only controls the watch popup."
-  },
-  {
-    "type": "toggle",
-    "messageKey": "AlertsLow",
-    "label": "Low BG alerts",
-    "description": "Predicted low, low, and severe low glucose alerts.",
-    "defaultValue": true
-  },
-  {
-    "type": "toggle",
-    "messageKey": "AlertsOther",
-    "label": "Other pump alerts",
-    "description": "Everything else: reservoir, battery, sensor, SmartGuard, calibration, etc.",
-    "defaultValue": false
-  },
-  {
-    "type": "heading",
     "defaultValue": "IOB display"
   },
   {
@@ -36,6 +13,43 @@ module.exports = [
     "description": "Off (default): the IOB number matches what the pump itself shows -- bolus insulin only. " +
       "On: adds the basal insulin the prediction model also tracks, for a fuller total the pump's own display doesn't include.",
     "defaultValue": false
+  },
+  {
+    "type": "heading",
+    "defaultValue": "Clock"
+  },
+  {
+    "type": "select",
+    "messageKey": "TimeFormat",
+    "label": "Time",
+    "description": "How the time is written.",
+    "defaultValue": 0,
+    "options": [
+      { "label": "Follow the watch setting", "value": 0 },
+      { "label": "24-hour (13:05)", "value": 1 },
+      { "label": "12-hour with AM/PM (1:05 PM)", "value": 2 }
+    ]
+  },
+  {
+    "type": "select",
+    "messageKey": "DateFormat",
+    "label": "Date",
+    "description": "How the date is written.",
+    "defaultValue": 0,
+    "options": [
+      { "label": "Wed 02", "value": 0 },
+      { "label": "Wednesday, 02", "value": 1 },
+      { "label": "02 Dec", "value": 2 },
+      { "label": "2026-12-02", "value": 3 },
+      { "label": "Hidden", "value": 4 }
+    ]
+  },
+  {
+    "type": "toggle",
+    "messageKey": "ShowWeek",
+    "label": "Calendar week",
+    "description": "The week number after the date (W49). The long weekday format has no room for it.",
+    "defaultValue": true
   },
   {
     "type": "heading",
@@ -63,40 +77,6 @@ module.exports = [
   },
   {
     "type": "heading",
-    "defaultValue": "Hypo alert"
-  },
-  {
-    "type": "text",
-    "defaultValue": "The on-watch model that scores a falling BG from 6.0 mmol/L down and says TREAT when a low is likely coming."
-  },
-  {
-    "type": "slider",
-    "messageKey": "HypoTreatThreshold",
-    "label": "TREAT threshold (%)",
-    "description": "Lower catches more real lows but flags more false alarms; higher is the " +
-      "opposite. 32% is the model's own validated cutoff -- change it only if you have a reason to.",
-    "min": 10,
-    "max": 90,
-    "step": 1,
-    "defaultValue": 32
-  },
-  {
-    "type": "toggle",
-    "messageKey": "HypoAlert",
-    "label": "Alert on TREAT",
-    "description": "Pop up a notification, with vibration, when the hypo model says to treat: its treat score, low chance, lowest BG in the next hour and the current BG. Off: the TREAT band only.",
-    "defaultValue": true
-  },
-  {
-    "type": "toggle",
-    "messageKey": "HypoDndBypass",
-    "label": "Ring through Quiet Time",
-    "description": "Let the TREAT alert above through Quiet Time/Do Not Disturb -- vibrate and show even if " +
-      "notifications are muted or hidden overnight. Off if you'd rather not be woken for it.",
-    "defaultValue": true
-  },
-  {
-    "type": "heading",
     "defaultValue": "Features"
   },
   {
@@ -119,13 +99,6 @@ module.exports = [
   },
   {
     "type": "toggle",
-    "messageKey": "ShowHypo",
-    "label": "Hypo model",
-    "description": "Run the model at all: the TREAT band below the graph and the alert above. Off skips it on the watch entirely.",
-    "defaultValue": true
-  },
-  {
-    "type": "toggle",
     "messageKey": "ShowPrediction",
     "label": "Forecast line",
     "description": "The dotted projection past the latest reading.",
@@ -137,6 +110,31 @@ module.exports = [
     "label": "Trend arrow",
     "description": "The rising/falling arrow row.",
     "defaultValue": true
+  },
+  {
+    "type": "heading",
+    "defaultValue": "History export"
+  },
+  {
+    "type": "text",
+    "defaultValue": "Sends the pump's raw history records to your own server (minimed-history-api). " +
+      "Leave the server empty to keep it off. These two fields stay on this phone: they are " +
+      "not sent to the watch."
+  },
+  {
+    "type": "input",
+    "messageKey": "ExportUrl",
+    "label": "Server address",
+    "description": "For example https://history.example.com:8443",
+    "defaultValue": "",
+    "attributes": { "type": "url", "autocapitalize": "off", "autocorrect": "off" }
+  },
+  {
+    "type": "input",
+    "messageKey": "ExportToken",
+    "label": "Token",
+    "defaultValue": "",
+    "attributes": { "type": "password", "autocapitalize": "off", "autocorrect": "off" }
   },
   {
     "type": "submit",

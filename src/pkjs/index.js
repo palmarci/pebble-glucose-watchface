@@ -9,3 +9,6 @@ var Clay = require('./clay');
 var clayConfig = require('./config');
 // eslint-disable-next-line no-unused-vars
 var clay = new Clay(clayConfig);
+
+// History export: see export.js.
+require('./export');

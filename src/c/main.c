@@ -185,66 +185,68 @@ static uint16_t s_pred_mgdl = 0;
 // applicable", not "zero". treat_pct decides TREAT vs WATCH (it factors in overtreatment risk);
 // p_low is what's shown as the confidence number next to that decision, since "how likely do I
 // need to treat" is a much more direct question than treat_pct answers on its own.
-// sugar_predictor/INTEGRATION.md's Youden's-J threshold; phone-configurable (Settings page,
-// HypoTreatThreshold) as a sensitivity knob -- lower catches more real lows at the cost of more
-// false alarms. Leave HYPO_TREAT_THRESHOLD_DEFAULT as the model's own validated value.
-#define HYPO_TREAT_THRESHOLD_DEFAULT 32
-static uint8_t s_hypo_treat_threshold = HYPO_TREAT_THRESHOLD_DEFAULT;
+// The sender sends the score only from its own treat threshold up, so the banner shows whatever
+// arrives. The threshold lives in one place, the sender, next to its alert.
 static bool s_hypo_valid = false;
 static uint8_t s_hypo_pct = 0;
 static uint8_t s_hypo_p_low = 0;
-// No vibration here: the sender pops up its own "Low predicted" notification when the score
-// reaches TREAT, and that notification's vibration is the one alert. This setting (Settings page,
-// HypoAlert) switches that notification on and off, relayed as SETTINGS_ALERT_HYPO_MODEL.
-static bool s_hypo_alert = true;
-// Whether that notification should ring through Quiet Time/Do Not Disturb instead of being
-// hidden/silenced like an ordinary one (Settings page, HypoDndBypass), relayed as
-// SETTINGS_ALERT_HYPO_DND_BYPASS. Meaningless if s_hypo_alert is off.
-static bool s_hypo_dnd_bypass = true;
-
 // IOB display (issue #31): the sender always sends both s_iob_string (pump's own bolus-only
 // figure) and s_iob_total_string (that plus the basal insulin the prediction model also tracks --
 // needed for the model, not how the pump displays it). This picks which one update_iob_display
 // shows; off by default so the watch matches what the pump itself is showing.
 static bool s_iob_include_basal = false;
 
-// The sender scores a falling reading from 6.0 mmol/L down, well before most of those turn into a
-// real low. Only a score at the treat threshold is worth screen space; below it, stay quiet.
 static bool prv_hypo_banner_shown(void) {
-    return s_hypo_valid && s_hypo_pct >= s_hypo_treat_threshold;
+    return s_hypo_valid;
 }
 
-// Alert popup preference: configured on the phone (Settings page, Clay -- see src/pkjs), relayed
-// to the firmware's annunciation filter in send_capability_announcement(). Persisted, unlike
-// everything else in this app (see init()'s comment on that), because it is user intent rather
-// than data the sender re-supplies on every launch -- there is no "sender" to ask; the firmware
-// falls back to its own last-known/default value until this watchapp announces again.
-#define PERSIST_KEY_ALERTS_LOW 20   // outside the legacy 1-12 range init() wipes on every launch
-#define PERSIST_KEY_ALERTS_OTHER 21
-static bool s_alerts_low = true;   // matches the firmware's own default (issue #15)
-static bool s_alerts_other = false;
-
-// Same phone-configured, persisted pattern as the alert prefs above.
+// Display preferences, configured on the phone (Settings page, Clay -- see src/pkjs). Persisted,
+// unlike everything else in this app (see init()'s comment on that), because it is user intent
+// rather than data the sender re-supplies on every launch. Pump alert popups and the hypo alert
+// are the MiniMed app's settings on the watch, not set here. Numbers outside the legacy 1-12 range
+// init() wipes on every launch; 20, 21, 25 and 30 were alert settings and 24 was the treat
+// threshold, and 27 was the hypo band toggle: none of them is used any more.
 #define PERSIST_KEY_GRAPH_HOURS 22
 #define PERSIST_KEY_STALE_MINUTES 23
-#define PERSIST_KEY_HYPO_TREAT_THRESHOLD 24
-#define PERSIST_KEY_HYPO_ALERT 25
 #define PERSIST_KEY_SHOW_MEALS 26
-#define PERSIST_KEY_SHOW_HYPO 27
 #define PERSIST_KEY_SHOW_PREDICTION 28
 #define PERSIST_KEY_SHOW_TREND 29
-#define PERSIST_KEY_HYPO_DND_BYPASS 30
 #define PERSIST_KEY_IOB_INCLUDE_BASAL 31
 #define PERSIST_KEY_SHOW_BG_ENTRIES 32
+#define PERSIST_KEY_DATE_FORMAT 33
+#define PERSIST_KEY_TIME_FORMAT 34
+#define PERSIST_KEY_SHOW_WEEK 35
 
 // Feature toggles: whether to ask the sender for this data at all (send_capability_announcement)
 // and show it if it arrives anyway (an in-flight push from before the toggle changed). All default
 // on -- these hide existing features, not opt into new ones.
 static bool s_show_meals = true;
-static bool s_show_hypo = true;
 static bool s_show_prediction = true;
 static bool s_show_trend = true;
 static bool s_show_bg_entries = true;
+
+// Clock display (Settings page). The date format defaults to the long weekday where the build
+// asks for it (FULL_WEEKDAY_DATE in local_defines.txt, see wscript).
+enum { DATE_SHORT_WEEK = 0, DATE_LONG_WEEKDAY = 1, DATE_DAY_MONTH = 2, DATE_ISO = 3, DATE_HIDDEN = 4 };
+enum { TIME_FOLLOW_WATCH = 0, TIME_24H = 1, TIME_12H = 2 };
+#ifdef FULL_WEEKDAY_DATE
+static uint8_t s_date_format = DATE_LONG_WEEKDAY;
+#else
+static uint8_t s_date_format = DATE_SHORT_WEEK;
+#endif
+static uint8_t s_time_format = TIME_FOLLOW_WATCH;
+static bool s_show_week = true;
+
+// The unit of the numbers the sender writes as text (KEY_GLUCOSE_UNIT); the peak label follows it.
+static bool s_unit_mgdl = false;
+
+// History export: the phone side (src/pkjs) sends the history server's newest sequence number, and
+// the announcement relays it to the firmware, which then reads the pump's log after it. The
+// capability is announced once the phone side has asked for it, so a watchface without a server
+// configured asks for nothing.
+static bool s_export_ready;
+static bool s_export_cursor_pending;
+static uint32_t s_export_cursor;
 
 #define MEAL_LIST_MAX 8
 static uint8_t s_meal_count = 0;
@@ -272,7 +274,7 @@ static uint8_t s_graph_low_line = 36;               // 4.0 mmol/L
 static char s_ago_display[16];
 static char s_iob_display[12];
 static char s_time_display[8];
-static char s_date_display[16];
+static char s_date_display[20];
 static char s_status_display[sizeof(s_status_string) + 6]; // status plus " hh:mm"
 
 static void safe_strncpy(char *dst, const char *src, size_t dst_size) {
@@ -338,8 +340,45 @@ static int minutes_ago(void) {
 // outage no message arrives to clear the display, so this is re-evaluated from the minute tick.
 static bool is_stale(void) { return has_reading() && minutes_ago() >= s_stale_minutes; }
 
-// Map the latest BG (mg/dL/2) to a display color by the high/low threshold lines.
+static int wire_to_tenths(int wire);
+
+// The reading as the sender wrote it, in that text's own steps: tenths of mmol/L for "5.6" (the
+// sender always writes a point in mmol/L), whole mg/dL for "96". False for "LO", "HI", "---" or
+// nothing. The graph's wire value (mg/dL/2, rounded) cannot tell 71 mg/dL (3.9) from 72 (4.0), so
+// the colour goes by what the number on screen says.
+static bool prv_shown_reading(int *value, bool *mmol) {
+    const char *p = s_bg_string;
+    if (*p < '0' || *p > '9') {
+        return false;
+    }
+    int whole = 0;
+    while (*p >= '0' && *p <= '9') {
+        whole = whole * 10 + (*p++ - '0');
+    }
+    *mmol = *p == '.';
+    *value = whole;
+    if (*mmol) {
+        *value = whole * 10 + ((p[1] >= '0' && p[1] <= '9') ? p[1] - '0' : 0);
+    }
+    return true;
+}
+
+// Map the latest BG to a display color by the high/low threshold lines (wire units, mg/dL/2): red
+// when the number shown is below the low line's, yellow above the high line's, green between.
 static GColor prv_bg_color(void) {
+    int shown;
+    bool mmol;
+    if (prv_shown_reading(&shown, &mmol)) {
+        const int low = mmol ? wire_to_tenths(s_graph_low_line) : s_graph_low_line * 2;
+        const int high = mmol ? wire_to_tenths(s_graph_high_line) : s_graph_high_line * 2;
+        return shown < low ? COLOR_BG_LOW : (shown > high ? COLOR_BG_HIGH : COLOR_BG_OK);
+    }
+    if (strcmp(s_bg_string, "LO") == 0) {
+        return COLOR_BG_LOW;
+    }
+    if (strcmp(s_bg_string, "HI") == 0) {
+        return COLOR_BG_HIGH;
+    }
     if (s_graph_count == 0) {
         return COLOR_FG;
     }
@@ -492,8 +531,74 @@ static void update_iob_display(void) {
 // pump outage. Red for no link; yellow for a link that hasn't finished the pump's handshake and so
 // delivers no data yet (orange was too dim on the display), a ring instead of the X on B&W, which
 // has no yellow.
+// The history export's state, from the firmware (KEY_EXPORT_STATE): EXPORT_IDLE shows nothing,
+// EXPORT_SYNCING while records are going to the server, EXPORT_ERROR when the server has taken
+// none for a few minutes. It shares the pump layer's place: while the pump link is down the cross wins,
+// and there is no export either.
+enum { EXPORT_IDLE = 0, EXPORT_SYNCING = 1, EXPORT_ERROR = 2 };
+static uint8_t s_export_state = EXPORT_IDLE;
+
+// A point on a circle, angle from 12 o'clock clockwise (a Pebble trig angle).
+static GPoint prv_circle_pt(GPoint c, int16_t r, int32_t angle) {
+    return GPoint(c.x + (int16_t)((sin_lookup(angle) * r) / TRIG_MAX_RATIO),
+                  c.y - (int16_t)((cos_lookup(angle) * r) / TRIG_MAX_RATIO));
+}
+
+// One arc of the sync icon, clockwise from deg_from to deg_to, ending in a filled arrow head.
+static void prv_sync_arc(GContext *ctx, GPoint c, int16_t r, int deg_from, int deg_to) {
+    GPoint prev = prv_circle_pt(c, r, TRIG_MAX_ANGLE * deg_from / 360);
+    for (int deg = deg_from + 15; deg <= deg_to; deg += 15) {
+        const GPoint next = prv_circle_pt(c, r, TRIG_MAX_ANGLE * deg / 360);
+        graphics_draw_line(ctx, prev, next);
+        prev = next;
+    }
+    // Head: a triangle whose tip is ahead of the arc end along the tangent.
+    const int32_t a = TRIG_MAX_ANGLE * deg_to / 360;
+    const int32_t tx = cos_lookup(a), ty = sin_lookup(a);   // tangent, clockwise
+    const int32_t rx = sin_lookup(a), ry = -cos_lookup(a);  // radial, outward
+    const int16_t ahead = 5, side = 4;
+    GPoint pts[3] = {
+        GPoint(prev.x + (int16_t)((tx * ahead) / TRIG_MAX_RATIO),
+               prev.y + (int16_t)((ty * ahead) / TRIG_MAX_RATIO)),
+        GPoint(prev.x + (int16_t)((rx * side) / TRIG_MAX_RATIO),
+               prev.y + (int16_t)((ry * side) / TRIG_MAX_RATIO)),
+        GPoint(prev.x - (int16_t)((rx * side) / TRIG_MAX_RATIO),
+               prev.y - (int16_t)((ry * side) / TRIG_MAX_RATIO)),
+    };
+    GPathInfo info = {.num_points = 3, .points = pts};
+    GPath *head = gpath_create(&info);
+    if (head) {
+        gpath_draw_filled(ctx, head);
+        gpath_destroy(head);
+    }
+}
+
+static void prv_draw_sync_icon(GContext *ctx, GPoint center) {
+    const bool error = s_export_state == EXPORT_ERROR;
+#ifdef PBL_COLOR
+    const GColor color = error ? COLOR_PUMP_OFFLINE : COLOR_FG; // red says it
+#else
+    const GColor color = COLOR_FG;
+    if (error) {
+        // No red here: the icon moves left and a dot beside it marks the failure.
+        center.x -= 4;
+        graphics_context_set_fill_color(ctx, color);
+        graphics_fill_circle(ctx, GPoint(center.x + 11, center.y), 2);
+    }
+#endif
+    graphics_context_set_stroke_color(ctx, color);
+    graphics_context_set_fill_color(ctx, color);
+    graphics_context_set_stroke_width(ctx, 2);
+    prv_sync_arc(ctx, center, 6, 20, 130);
+    prv_sync_arc(ctx, center, 6, 200, 310);
+}
+
 static void pump_layer_update_proc(Layer *layer, GContext *ctx) {
     if (s_pump_link_state == PUMP_LINK_READY) {
+        if (s_export_state != EXPORT_IDLE) {
+            const GRect b = layer_get_bounds(layer);
+            prv_draw_sync_icon(ctx, GPoint(b.size.w / 2, b.size.h / 2));
+        }
         return;
     }
     const GRect bounds = layer_get_bounds(layer);
@@ -571,30 +676,87 @@ static void update_trend_indicator(void) {
     update_bg_trend_layout();
 }
 
+// The small "AM"/"PM" beside the time in the 12-hour style; the time's own font has digits only.
+static TextLayer *s_ampm_layer;
+static char s_ampm_display[3];
+static int16_t s_time_y;
+#define TIME_BOX_H 42
+#define AMPM_W 24
+#define AMPM_GAP 2
+
+static bool prv_use_24h(void) {
+    return s_time_format == TIME_24H || (s_time_format == TIME_FOLLOW_WATCH && clock_is_24h_style());
+}
+
+// Centres the time and, in the 12-hour style, the AM/PM beside it as one group.
+static void prv_place_time(bool show_ampm) {
+    const int16_t full_w = PBL_DISPLAY_WIDTH;
+    if (!show_ampm) {
+        layer_set_frame(text_layer_get_layer(s_time_layer), GRect(0, s_time_y, full_w, TIME_BOX_H));
+        text_layer_set_text_alignment(s_time_layer, GTextAlignmentCenter);
+        layer_set_hidden(text_layer_get_layer(s_ampm_layer), true);
+        return;
+    }
+    const GSize size = graphics_text_layout_get_content_size(
+        s_time_display, fonts_get_system_font(FONT_TIME), GRect(0, 0, full_w, TIME_BOX_H),
+        GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft);
+    const int16_t group_w = size.w + AMPM_GAP + AMPM_W;
+    const int16_t x = (full_w - group_w) / 2;
+    layer_set_frame(text_layer_get_layer(s_time_layer), GRect(x, s_time_y, size.w + 4, TIME_BOX_H));
+    text_layer_set_text_alignment(s_time_layer, GTextAlignmentLeft);
+    // Level with the bottom of the digits.
+    layer_set_frame(text_layer_get_layer(s_ampm_layer),
+                    GRect(x + size.w + AMPM_GAP, s_time_y + TIME_BOX_H - 26, AMPM_W, 20));
+    layer_set_hidden(text_layer_get_layer(s_ampm_layer), false);
+}
+
 static void update_time_and_date(void) {
     time_t now = time(NULL);
     struct tm *time = localtime(&now);
 
-    strftime(s_time_display, sizeof(s_time_display), clock_is_24h_style() ? "%H:%M" : "%I:%M", time);
-
-#ifdef FULL_WEEKDAY_DATE
-    // "Wednesday, 16" (set in local_defines.txt, see wscript)
-    strftime(s_date_display, sizeof(s_date_display), "%A, %d", time);
-#else
-    if (time->tm_mday < 10) {
-        // %e = " 9" with a space or "10"
-        strftime(s_date_display, sizeof(s_date_display), "%a%e   W%V", time);
+    const bool use_24h = prv_use_24h();
+    if (use_24h) {
+        strftime(s_time_display, sizeof(s_time_display), "%H:%M", time);
+        s_ampm_display[0] = '\0';
     } else {
-        // %d = "09" with a zero, or "10"
-        strftime(s_date_display, sizeof(s_date_display), "%a %d   W%V", time);
+        // 12-hour: no leading zero ("9:05"), the suffix in its own layer.
+        const int hour12 = time->tm_hour % 12 == 0 ? 12 : time->tm_hour % 12;
+        snprintf(s_time_display, sizeof(s_time_display), "%d:%02d", hour12, time->tm_min);
+        snprintf(s_ampm_display, sizeof(s_ampm_display), "%s", time->tm_hour < 12 ? "AM" : "PM");
     }
-#endif
+
+    switch (s_date_format) {
+        case DATE_LONG_WEEKDAY:
+            // "Wednesday, 16"
+            strftime(s_date_display, sizeof(s_date_display), "%A, %d", time);
+            break;
+        case DATE_DAY_MONTH:
+            strftime(s_date_display, sizeof(s_date_display), "%d %b", time);
+            break;
+        case DATE_ISO:
+            strftime(s_date_display, sizeof(s_date_display), "%Y-%m-%d", time);
+            break;
+        case DATE_HIDDEN:
+            s_date_display[0] = '\0';
+            break;
+        default:
+            // "Wed 02", a space in place of the zero for single digits: " 9"
+            strftime(s_date_display, sizeof(s_date_display), time->tm_mday < 10 ? "%a%e" : "%a %d", time);
+            break;
+    }
+    if (s_show_week && s_date_format != DATE_LONG_WEEKDAY && s_date_format != DATE_HIDDEN) {
+        const size_t len = strlen(s_date_display);
+        strftime(s_date_display + len, sizeof(s_date_display) - len, "   W%V", time);
+    }
 
     // Guarded for the same reason as the BG/ago/IOB layers: the tick is subscribed before
     // window_load creates the layers, so a tick landing in the launch gap would hit
     // text_layer_set_text(NULL,..) and hard-fault. window_load re-renders, so nothing is lost.
-    if (s_time_layer)
+    if (s_time_layer && s_ampm_layer) {
         text_layer_set_text(s_time_layer, s_time_display);
+        text_layer_set_text(s_ampm_layer, s_ampm_display);
+        prv_place_time(s_ampm_display[0] != '\0');
+    }
     if (s_date_layer)
         text_layer_set_text(s_date_layer, s_date_display);
 }
@@ -617,7 +779,7 @@ static void status_layer_update_proc(Layer *layer, GContext *ctx) {
     // The decision word plus p_low as its confidence number, rather than one bare percentage:
     // treat_pct alone also folds in overtreatment risk, which reads as ambiguous ("69%... of
     // what?") on its own. p_low directly answers "how likely do I need to treat". Only shown at
-    // the treat threshold (prv_hypo_banner_shown); a sub-threshold score shows nothing at all.
+    // what the sender sends, which is only a score at its treat threshold.
     if (prv_hypo_banner_shown()) {
         char hypo_text[16];
         snprintf(hypo_text, sizeof(hypo_text), "TREAT %u%%", (unsigned)s_hypo_p_low);
@@ -750,18 +912,28 @@ static void update_axis_max(void) {
     s_axis_min = bottom;
 }
 
-// A wire value as mmol/L text: whole numbers bare ("10"), otherwise one decimal ("7.4"). Same
-// conversion constant as the firmware, so it matches the pump's own display.
+// A wire value as mmol/L text: whole numbers bare ("10"), otherwise one decimal ("7.4"), or whole
+// mg/dL. Same conversion constant as the firmware, so it matches the pump's own display.
 static int wire_to_tenths(int wire) {
     return (wire * 2 * 100000 + 90091) / 180182;
 }
 
-static void format_mmol(char *out, size_t size, int wire) {
+static void format_glucose(char *out, size_t size, int wire) {
+    if (s_unit_mgdl) {
+        snprintf(out, size, "%d", wire * 2);
+        return;
+    }
     const int tenths = wire_to_tenths(wire);
     if (tenths % 10 == 0)
         snprintf(out, size, "%d", tenths / 10);
     else
         snprintf(out, size, "%d.%d", tenths / 10, tenths % 10);
+}
+
+// The number a wire value shows as, in the unit on display: two readings that show the same
+// number tie, whatever their wire values.
+static int prv_shown_value(int wire) {
+    return s_unit_mgdl ? wire * 2 : wire_to_tenths(wire);
 }
 
 #define PEAK_LABEL_W 26
@@ -1209,7 +1381,7 @@ static void draw_peak_label(GContext *ctx, GRect bounds) {
     }
     int hi = first;
     for (int i = first; i < s_graph_count; i++) {
-        if (wire_to_tenths(s_graph_bg_values[i]) >= wire_to_tenths(s_graph_bg_values[hi]))
+        if (prv_shown_value(s_graph_bg_values[i]) >= prv_shown_value(s_graph_bg_values[hi]))
             hi = i;
     }
 
@@ -1243,7 +1415,7 @@ static void draw_peak_label(GContext *ctx, GRect bounds) {
     prv_register_glyph(box); // nothing draws after this yet, but keep the registry complete
 
     char text[8];
-    format_mmol(text, sizeof(text), s_graph_bg_values[hi]);
+    format_glucose(text, sizeof(text), s_graph_bg_values[hi]);
     graphics_context_set_text_color(ctx, COLOR_FG);
     graphics_draw_text(ctx, text, fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD), box,
                        GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
@@ -1412,8 +1584,21 @@ static void draw_projection(GContext *ctx, GRect bounds) {
 #define MEAL_ICON_H 11
 #define MEAL_TEXT_W 34
 
-static void draw_meal_fork(GContext *ctx, int x) {
-    const int y = GRAPH_PAD_TOP + 1; // top of the band: the bottom is under the status strip
+// Returns the y it drew at: the top of the band, unless the trace passes through that spot (a reading
+// near the high line); then the first free spot below it. Only y moves, so the x still says when.
+static int draw_meal_fork(GContext *ctx, GRect bounds, int x) {
+    const int top_y = GRAPH_PAD_TOP + 1; // top of the band: the bottom is under the status strip
+    const int last_y = GRAPH_PAD_TOP + s_graph_band_h - MEAL_ICON_H;
+    int y = top_y;
+    for (int cand = top_y; cand <= last_y; cand += 2) {
+        const GRect box = GRect(x - 4, cand, 8, MEAL_ICON_H);
+        // The threshold lines do not count: the fork may sit over one, but not over the trace.
+        if (!prv_box_crosses_trace(bounds, box) && !prv_box_crosses_registry(box) &&
+            !prv_box_crosses_projection(bounds, box)) {
+            y = cand;
+            break;
+        }
+    }
     graphics_context_set_fill_color(ctx, PBL_IF_COLOR_ELSE(COLOR_MEAL, COLOR_FG));
     graphics_fill_rect(ctx, GRect(x - 4, y, 2, 5), 0, GCornerNone);     // tines
     graphics_fill_rect(ctx, GRect(x - 1, y, 2, 5), 0, GCornerNone);
@@ -1423,13 +1608,14 @@ static void draw_meal_fork(GContext *ctx, int x) {
     // The icon itself is fixed, but it still needs to be in the registry so a later glyph -- the
     // peak label, most often -- knows to steer around it.
     prv_register_glyph(GRect(x - 4, y, 8, MEAL_ICON_H));
+    return y;
 }
 
 // The grams label beside the fork at `x`, on the preferred side unless that side does not fit on
 // screen or (with `may_swap`) something crosses it and the other side is clear.
-static void draw_meal_label(GContext *ctx, GRect bounds, int x, const char *label, bool prefer_left,
-                            bool may_swap) {
-    const int label_y = GRAPH_PAD_TOP + 1 - 3;
+static void draw_meal_label(GContext *ctx, GRect bounds, int x, int fork_y, const char *label,
+                            bool prefer_left, bool may_swap) {
+    const int label_y = fork_y - 3;
     const GRect right_box = GRect(x + 6, label_y, MEAL_TEXT_W, 16);
     const GRect left_box = GRect(x - 6 - MEAL_TEXT_W, label_y, MEAL_TEXT_W, 16);
     const GRect candidates[] = {prefer_left ? left_box : right_box, prefer_left ? right_box : left_box};
@@ -1475,7 +1661,7 @@ static void draw_meal(GContext *ctx, GRect bounds) {
     const int graph_minutes = s_graph_hours * 60;
     const int graph_w = bounds.size.w * GRAPH_WIDTH_NUM / GRAPH_WIDTH_DEN;
 
-    int xs[MEAL_LIST_MAX];
+    int xs[MEAL_LIST_MAX], fy[MEAL_LIST_MAX];
     uint16_t grams[MEAL_LIST_MAX];
     int n = 0;
     for (uint8_t i = 0; i < s_meal_count && n < MEAL_LIST_MAX; i++) {
@@ -1484,6 +1670,9 @@ static void draw_meal(GContext *ctx, GRect bounds) {
             continue;
         }
         xs[n] = graph_w - (age_min * graph_w) / graph_minutes;
+        if (xs[n] < 4) {
+            xs[n] = 4; // keep the whole fork on screen at the oldest edge
+        }
         grams[n] = s_meal_grams[i];
         n++;
     }
@@ -1503,26 +1692,26 @@ static void draw_meal(GContext *ctx, GRect bounds) {
         const bool own_labels = first == last || (last == first + 1 && pair_fits);
         if (own_labels) {
             for (int i = first; i <= last; i++) {
-                draw_meal_fork(ctx, xs[i]);
+                fy[i] = draw_meal_fork(ctx, bounds, xs[i]);
             }
         } else {
-            draw_meal_fork(ctx, xs[last]);
+            fy[last] = draw_meal_fork(ctx, bounds, xs[last]);
         }
         if (first == last) {
             snprintf(label, sizeof(label), "%u", (unsigned)grams[first]);
-            draw_meal_label(ctx, bounds, xs[first], label, false, true);
+            draw_meal_label(ctx, bounds, xs[first], fy[first], label, false, true);
         } else if (last == first + 1 && pair_fits) {
             snprintf(label, sizeof(label), "%u", (unsigned)grams[first]);
-            draw_meal_label(ctx, bounds, xs[first], label, true, false);
+            draw_meal_label(ctx, bounds, xs[first], fy[first], label, true, false);
             snprintf(label, sizeof(label), "%u", (unsigned)grams[last]);
-            draw_meal_label(ctx, bounds, xs[last], label, false, false);
+            draw_meal_label(ctx, bounds, xs[last], fy[last], label, false, false);
         } else {
             unsigned total = 0;
             for (int i = first; i <= last; i++) {
                 total += grams[i];
             }
             snprintf(label, sizeof(label), "%u", total);
-            draw_meal_label(ctx, bounds, xs[last], label, false, false);
+            draw_meal_label(ctx, bounds, xs[last], fy[last], label, false, false);
         }
         first = last + 1;
     }
@@ -1569,8 +1758,8 @@ static void graph_layer_update_proc(Layer *layer, GContext *ctx) {
     const GRect bounds = layer_get_bounds(layer);
     update_axis_max();
     prv_reset_glyph_registry(); // a fresh frame: forget last redraw's glyph boxes
-    if (s_pump_link_state != PUMP_LINK_READY && s_pump_layer) {
-        // The pump-offline cross lives in its own layer, outside the graph, but still shares the
+    if ((s_pump_link_state != PUMP_LINK_READY || s_export_state != EXPORT_IDLE) && s_pump_layer) {
+        // The pump-offline cross (or the sync icon) lives in its own layer, outside the graph, but still shares the
         // same screen region near the graph's top-left corner and can visually collide with a
         // glyph placed there (confirmed: the peak label, when the peak is near the left edge of the
         // window, on a narrow display). Register its footprint, translated from root-relative
@@ -1719,7 +1908,7 @@ static bool prv_tuple_bool(const Tuple *t, bool fallback) {
     }
 }
 
-// Same idea as prv_tuple_bool, for a Clay slider's numeric value.
+// Same idea as prv_tuple_bool, for a Clay slider's or select's numeric value.
 static uint32_t prv_tuple_uint32(const Tuple *t, uint32_t fallback) {
     if (!t) {
         return fallback;
@@ -1729,6 +1918,9 @@ static uint32_t prv_tuple_uint32(const Tuple *t, uint32_t fallback) {
             return t->length == 1 ? t->value->uint8 : t->length == 2 ? t->value->uint16 : t->value->uint32;
         case TUPLE_INT:
             return t->length == 1 ? (uint32_t)t->value->int8 : t->length == 2 ? (uint32_t)t->value->int16 : (uint32_t)t->value->int32;
+        case TUPLE_CSTRING:
+            // A Clay select sends the option's value as text ("2").
+            return (uint32_t)atoi(t->value->cstring);
         default:
             return fallback;
     }
@@ -1737,53 +1929,55 @@ static uint32_t prv_tuple_uint32(const Tuple *t, uint32_t fallback) {
 // Handle a new dictionary of AppMessage keys and values.
 static void handle_dictionary(DictionaryIterator *iter, void *context) {
 
+    // The history server's answer, from the phone side: hand it to the firmware.
+    Tuple *export_cursor_tuple = dict_find(iter, MESSAGE_KEY_ExportCursor);
+    if (export_cursor_tuple) {
+        s_export_cursor = export_cursor_tuple->value->uint32;
+        s_export_cursor_pending = true;
+        s_export_ready = true;
+        send_capability_announcement();
+    }
+
     // Settings from the phone's Settings page (Clay -- see src/pkjs). Sent as their own AppMessage
     // on save, independent of any BG push from the firmware, so this doesn't belong gated behind
     // bg_tuple below. One dict_find per field so a partial/older config page still applies whatever
     // it does send.
-    Tuple *alerts_low_tuple = dict_find(iter, MESSAGE_KEY_AlertsLow);
-    Tuple *alerts_other_tuple = dict_find(iter, MESSAGE_KEY_AlertsOther);
     Tuple *graph_hours_tuple = dict_find(iter, MESSAGE_KEY_GraphHours);
     Tuple *stale_minutes_tuple = dict_find(iter, MESSAGE_KEY_StaleMinutes);
-    Tuple *hypo_threshold_tuple = dict_find(iter, MESSAGE_KEY_HypoTreatThreshold);
-    Tuple *hypo_alert_tuple = dict_find(iter, MESSAGE_KEY_HypoAlert);
-    Tuple *hypo_dnd_bypass_tuple = dict_find(iter, MESSAGE_KEY_HypoDndBypass);
     Tuple *iob_include_basal_tuple = dict_find(iter, MESSAGE_KEY_IobIncludeBasal);
     Tuple *show_meals_tuple = dict_find(iter, MESSAGE_KEY_ShowMeals);
-    Tuple *show_hypo_tuple = dict_find(iter, MESSAGE_KEY_ShowHypo);
     Tuple *show_prediction_tuple = dict_find(iter, MESSAGE_KEY_ShowPrediction);
     Tuple *show_trend_tuple = dict_find(iter, MESSAGE_KEY_ShowTrend);
+    Tuple *date_format_tuple = dict_find(iter, MESSAGE_KEY_DateFormat);
+    Tuple *time_format_tuple = dict_find(iter, MESSAGE_KEY_TimeFormat);
+    Tuple *show_week_tuple = dict_find(iter, MESSAGE_KEY_ShowWeek);
     Tuple *show_bg_entries_tuple = dict_find(iter, MESSAGE_KEY_ShowBgEntries);
-    if (alerts_low_tuple || alerts_other_tuple || graph_hours_tuple || stale_minutes_tuple ||
-        hypo_threshold_tuple || hypo_alert_tuple || hypo_dnd_bypass_tuple ||
-        iob_include_basal_tuple || show_meals_tuple || show_hypo_tuple || show_prediction_tuple ||
-        show_trend_tuple || show_bg_entries_tuple) {
-        s_alerts_low = prv_tuple_bool(alerts_low_tuple, s_alerts_low);
-        s_alerts_other = prv_tuple_bool(alerts_other_tuple, s_alerts_other);
+    if (graph_hours_tuple || stale_minutes_tuple ||
+        iob_include_basal_tuple || show_meals_tuple || show_prediction_tuple ||
+        show_trend_tuple || show_bg_entries_tuple || date_format_tuple || time_format_tuple || show_week_tuple) {
         s_graph_hours = (uint8_t)prv_tuple_uint32(graph_hours_tuple, s_graph_hours);
         s_stale_minutes = (uint8_t)prv_tuple_uint32(stale_minutes_tuple, s_stale_minutes);
-        s_hypo_treat_threshold = (uint8_t)prv_tuple_uint32(hypo_threshold_tuple, s_hypo_treat_threshold);
-        s_hypo_alert = prv_tuple_bool(hypo_alert_tuple, s_hypo_alert);
-        s_hypo_dnd_bypass = prv_tuple_bool(hypo_dnd_bypass_tuple, s_hypo_dnd_bypass);
         s_iob_include_basal = prv_tuple_bool(iob_include_basal_tuple, s_iob_include_basal);
         s_show_meals = prv_tuple_bool(show_meals_tuple, s_show_meals);
-        s_show_hypo = prv_tuple_bool(show_hypo_tuple, s_show_hypo);
         s_show_prediction = prv_tuple_bool(show_prediction_tuple, s_show_prediction);
         s_show_trend = prv_tuple_bool(show_trend_tuple, s_show_trend);
+        s_date_format = (uint8_t)prv_tuple_uint32(date_format_tuple, s_date_format);
+        s_time_format = (uint8_t)prv_tuple_uint32(time_format_tuple, s_time_format);
+        if (s_date_format > DATE_HIDDEN) s_date_format = DATE_SHORT_WEEK;
+        if (s_time_format > TIME_12H) s_time_format = TIME_FOLLOW_WATCH;
+        s_show_week = prv_tuple_bool(show_week_tuple, s_show_week);
         s_show_bg_entries = prv_tuple_bool(show_bg_entries_tuple, s_show_bg_entries);
 
-        persist_write_bool(PERSIST_KEY_ALERTS_LOW, s_alerts_low);
-        persist_write_bool(PERSIST_KEY_ALERTS_OTHER, s_alerts_other);
         persist_write_int(PERSIST_KEY_GRAPH_HOURS, s_graph_hours);
         persist_write_int(PERSIST_KEY_STALE_MINUTES, s_stale_minutes);
-        persist_write_int(PERSIST_KEY_HYPO_TREAT_THRESHOLD, s_hypo_treat_threshold);
-        persist_write_bool(PERSIST_KEY_HYPO_ALERT, s_hypo_alert);
-        persist_write_bool(PERSIST_KEY_HYPO_DND_BYPASS, s_hypo_dnd_bypass);
         persist_write_bool(PERSIST_KEY_IOB_INCLUDE_BASAL, s_iob_include_basal);
         persist_write_bool(PERSIST_KEY_SHOW_MEALS, s_show_meals);
-        persist_write_bool(PERSIST_KEY_SHOW_HYPO, s_show_hypo);
         persist_write_bool(PERSIST_KEY_SHOW_PREDICTION, s_show_prediction);
         persist_write_bool(PERSIST_KEY_SHOW_TREND, s_show_trend);
+        persist_write_int(PERSIST_KEY_DATE_FORMAT, s_date_format);
+        persist_write_int(PERSIST_KEY_TIME_FORMAT, s_time_format);
+        persist_write_bool(PERSIST_KEY_SHOW_WEEK, s_show_week);
+        update_time_and_date();
         persist_write_bool(PERSIST_KEY_SHOW_BG_ENTRIES, s_show_bg_entries);
 
         // Apply disabled features immediately, rather than waiting for the sender to notice its
@@ -1793,9 +1987,6 @@ static void handle_dictionary(DictionaryIterator *iter, void *context) {
         }
         if (!s_show_bg_entries) {
             s_bg_entry_count = 0;
-        }
-        if (!s_show_hypo) {
-            s_hypo_valid = false;
         }
         if (!s_show_prediction) {
             s_pred_valid = false;
@@ -1814,11 +2005,10 @@ static void handle_dictionary(DictionaryIterator *iter, void *context) {
         prv_layout_graph();
         send_capability_announcement(); // relay to the firmware right away, not on the next poll
         APP_LOG(APP_LOG_LEVEL_INFO,
-                "settings applied: alerts(low=%d other=%d dnd_bypass=%d) graph=%uh stale=%um "
-                "hypo(thr=%u%% alert=%d) iob_basal=%d show(meal=%d hypo=%d pred=%d trend=%d bg=%d)",
-                s_alerts_low, s_alerts_other, s_hypo_dnd_bypass, s_graph_hours, s_stale_minutes,
-                s_hypo_treat_threshold, s_hypo_alert, s_iob_include_basal, s_show_meals, s_show_hypo,
-                s_show_prediction, s_show_trend, s_show_bg_entries);
+                "settings applied: graph=%uh stale=%um iob_basal=%d "
+                "show(meal=%d pred=%d trend=%d bg=%d)",
+                s_graph_hours, s_stale_minutes, s_iob_include_basal,
+                s_show_meals, s_show_prediction, s_show_trend, s_show_bg_entries);
     }
 
     // BG and timestamp
@@ -1883,6 +2073,29 @@ static void handle_dictionary(DictionaryIterator *iter, void *context) {
         update_pump_indicator();
     }
 
+    // The unit of the glucose numbers, from the firmware. Not persisted: the firmware sends it
+    // with every state push.
+    Tuple *unit_tuple = dict_find(iter, KEY_GLUCOSE_UNIT);
+    if (unit_tuple) {
+        const bool mgdl = unit_tuple->value->uint8 == GLUCOSE_UNIT_MGDL;
+        if (mgdl != s_unit_mgdl) {
+            s_unit_mgdl = mgdl;
+            if (s_graph_layer)
+                layer_mark_dirty(s_graph_layer);
+        }
+    }
+
+    // The history export's state, from the firmware, for the sync icon. Not persisted: the
+    // firmware sends it with every state push.
+    Tuple *export_tuple = dict_find(iter, KEY_EXPORT_STATE);
+    if (export_tuple) {
+        const uint8_t state = export_tuple->value->uint8;
+        s_export_state = state > EXPORT_ERROR ? EXPORT_IDLE : state;
+        update_pump_indicator();
+        if (s_graph_layer)
+            layer_mark_dirty(s_graph_layer); // the icon's footprint is a glyph-free zone
+    }
+
     // Trend arrow: the key is only ever present alongside a BG push, and the sender omits it
     // entirely (rather than sending TREND_UNKNOWN) when the current reading has no trend field --
     // so its absence here must clear any previously shown arrow, not leave the old one stale.
@@ -1936,7 +2149,7 @@ static void handle_dictionary(DictionaryIterator *iter, void *context) {
     if (bg_tuple) {
         Tuple *hypo_tuple = dict_find(iter, KEY_HYPO_TREAT_PCT);
         Tuple *hypo_plow_tuple = dict_find(iter, KEY_HYPO_P_LOW_PCT);
-        const bool new_valid = s_show_hypo && (hypo_tuple != NULL);
+        const bool new_valid = (hypo_tuple != NULL);
         const uint8_t new_pct = hypo_tuple ? hypo_tuple->value->uint8 : 0;
         s_hypo_valid = new_valid;
         s_hypo_pct = new_pct;
@@ -1961,8 +2174,12 @@ static void handle_dictionary(DictionaryIterator *iter, void *context) {
     if ((high_tuple || low_tuple) && s_graph_layer)
         layer_mark_dirty(s_graph_layer);
 
-    APP_LOG(APP_LOG_LEVEL_INFO, "Received BG: %s (ts=%lu now=%lu) IOB: %s graph=%d", s_bg_string,
-            (unsigned long)s_bg_timestamp, (unsigned long)time(NULL), s_iob_string, s_graph_count);
+    // Only a message that carries a reading: the phone script's cursor and export state arrive here
+    // too, as often as once a second during a sync.
+    if (bg_tuple) {
+        APP_LOG(APP_LOG_LEVEL_INFO, "Received BG: %s (ts=%lu now=%lu) IOB: %s graph=%d", s_bg_string,
+                (unsigned long)s_bg_timestamp, (unsigned long)time(NULL), s_iob_string, s_graph_count);
+    }
     update_bg_display();
     update_ago_display();
     if (bg_tuple && s_graph_layer)
@@ -1973,35 +2190,54 @@ static void inbox_dropped_callback(AppMessageResult reason, void *context) {
     APP_LOG(APP_LOG_LEVEL_ERROR, "Inbox dropped: %d", (int)reason);
 }
 
+// The outbox takes one message at a time. An announcement asked for while the last one is still
+// on its way waits here and goes out when the outbox is free, so a cursor is not left behind.
+static bool s_announce_retry = false;
+static void send_capability_announcement(void);
+
+static void outbox_free_callback(void) {
+    if (s_announce_retry) {
+        s_announce_retry = false;
+        send_capability_announcement();
+    }
+}
+
+static void outbox_sent_callback(DictionaryIterator *iter, void *context) {
+    outbox_free_callback();
+}
+
+static void outbox_failed_callback(DictionaryIterator *iter, AppMessageResult reason, void *context) {
+    outbox_free_callback();
+}
+
 // Announce which data we want. Also nudges the phone to push the latest reading,
 // so a freshly launched watchface fills in without waiting for the next poll.
 static void send_capability_announcement(void) {
     DictionaryIterator *iter;
     if (app_message_outbox_begin(&iter) != APP_MSG_OK) {
-        APP_LOG(APP_LOG_LEVEL_ERROR, "outbox_begin failed");
+        s_announce_retry = true;
         return;
     }
     // Disabled features (Settings page) drop their capability bits too, not just the local draw --
     // no point asking the sender for data nobody will show; it also saves it the work.
     uint32_t caps =
-        CAP_BG | CAP_IOB | CAP_STATUS | CAP_PUMP_CONNECTED | CAP_PUMP_LINK_STATE | CAP_IOB_TOTAL;
+        CAP_BG | CAP_IOB | CAP_STATUS | CAP_PUMP_CONNECTED | CAP_PUMP_LINK_STATE | CAP_IOB_TOTAL |
+        CAP_HYPO | CAP_GLUCOSE_UNIT;
     if (s_show_trend) caps |= CAP_TREND_ARROW;
     if (s_show_meals) caps |= CAP_MEAL | CAP_MEAL_LIST;
     if (s_show_bg_entries) caps |= CAP_BG_ENTRIES;
     if (s_show_prediction) caps |= CAP_PREDICTION;
-    if (s_show_hypo) caps |= CAP_HYPO;
+    if (s_export_ready) caps |= CAP_HISTORY_EXPORT;
     dict_write_uint8(iter, KEY_PROTOCOL_VERSION, PROTOCOL_VERSION);
     dict_write_uint32(iter, KEY_CAPABILITIES, caps);
+    if (s_export_cursor_pending) {
+        dict_write_uint32(iter, KEY_EXPORT_CURSOR, s_export_cursor);
+    }
     dict_write_uint8(iter, KEY_GRAPH_HOURS, s_graph_hours);
-    dict_write_uint8(iter, KEY_SETTINGS_ALERTS, (s_alerts_low ? SETTINGS_ALERT_LOW : 0) |
-                                                   (s_alerts_other ? SETTINGS_ALERT_OTHER : 0) |
-                                                   (s_hypo_alert ? SETTINGS_ALERT_HYPO_MODEL : 0) |
-                                                   (s_hypo_dnd_bypass ? SETTINGS_ALERT_HYPO_DND_BYPASS : 0));
-    // Not just CAP_HYPO above: this stops the sender computing the model at all, not just sending
-    // it -- ShowHypo off should be a real "completely disabled", not just a hidden result.
-    dict_write_uint8(iter, KEY_SETTINGS_FEATURES, s_show_hypo ? SETTINGS_FEATURE_HYPO : 0);
     if (app_message_outbox_send() != APP_MSG_OK) {
         APP_LOG(APP_LOG_LEVEL_ERROR, "outbox_send failed");
+    } else {
+        s_export_cursor_pending = false; // sent once: a stale one must not reset the firmware later
     }
 }
 
@@ -2182,10 +2418,14 @@ static void window_load(Window *window) {
 
     // --- Time ----------------------------------------------------------------
     {
-        const int h = 42;
+        const int h = TIME_BOX_H;
         const int y = time_y;
+        s_time_y = (int16_t)y;
         s_time_layer =
             make_text_layer(root, GRect(0, y, PBL_DISPLAY_WIDTH, h), FONT_TIME, GTextAlignmentCenter);
+        s_ampm_layer = make_text_layer(root, GRect(0, y, AMPM_W, 20), FONT_KEY_GOTHIC_18_BOLD,
+                                       GTextAlignmentLeft);
+        layer_set_hidden(text_layer_get_layer(s_ampm_layer), true);
 
         // add_debug_outline(GRect(0, y, PBL_DISPLAY_WIDTH, h));
     }
@@ -2207,6 +2447,8 @@ static void window_unload(Window *window) {
     text_layer_destroy(s_ago_layer);
     text_layer_destroy(s_iob_layer);
     layer_destroy(s_status_layer);
+    text_layer_destroy(s_ampm_layer);
+    s_ampm_layer = NULL;
     text_layer_destroy(s_time_layer);
     text_layer_destroy(s_date_layer);
     layer_destroy(s_graph_layer);
@@ -2229,35 +2471,35 @@ static void init(void) {
         persist_delete(key);
     }
     // The exceptions: the phone-configured settings above (persisted, unlike everything else).
-    if (persist_exists(PERSIST_KEY_ALERTS_LOW))
-        s_alerts_low = persist_read_bool(PERSIST_KEY_ALERTS_LOW);
-    if (persist_exists(PERSIST_KEY_ALERTS_OTHER))
-        s_alerts_other = persist_read_bool(PERSIST_KEY_ALERTS_OTHER);
     if (persist_exists(PERSIST_KEY_GRAPH_HOURS))
         s_graph_hours = (uint8_t)persist_read_int(PERSIST_KEY_GRAPH_HOURS);
     if (persist_exists(PERSIST_KEY_STALE_MINUTES))
         s_stale_minutes = (uint8_t)persist_read_int(PERSIST_KEY_STALE_MINUTES);
-    if (persist_exists(PERSIST_KEY_HYPO_TREAT_THRESHOLD))
-        s_hypo_treat_threshold = (uint8_t)persist_read_int(PERSIST_KEY_HYPO_TREAT_THRESHOLD);
-    if (persist_exists(PERSIST_KEY_HYPO_ALERT))
-        s_hypo_alert = persist_read_bool(PERSIST_KEY_HYPO_ALERT);
-    if (persist_exists(PERSIST_KEY_HYPO_DND_BYPASS))
-        s_hypo_dnd_bypass = persist_read_bool(PERSIST_KEY_HYPO_DND_BYPASS);
     if (persist_exists(PERSIST_KEY_IOB_INCLUDE_BASAL))
         s_iob_include_basal = persist_read_bool(PERSIST_KEY_IOB_INCLUDE_BASAL);
     if (persist_exists(PERSIST_KEY_SHOW_MEALS))
         s_show_meals = persist_read_bool(PERSIST_KEY_SHOW_MEALS);
     if (persist_exists(PERSIST_KEY_SHOW_BG_ENTRIES))
         s_show_bg_entries = persist_read_bool(PERSIST_KEY_SHOW_BG_ENTRIES);
-    if (persist_exists(PERSIST_KEY_SHOW_HYPO))
-        s_show_hypo = persist_read_bool(PERSIST_KEY_SHOW_HYPO);
     if (persist_exists(PERSIST_KEY_SHOW_PREDICTION))
         s_show_prediction = persist_read_bool(PERSIST_KEY_SHOW_PREDICTION);
     if (persist_exists(PERSIST_KEY_SHOW_TREND))
         s_show_trend = persist_read_bool(PERSIST_KEY_SHOW_TREND);
+    if (persist_exists(PERSIST_KEY_DATE_FORMAT)) {
+        s_date_format = (uint8_t)persist_read_int(PERSIST_KEY_DATE_FORMAT);
+        if (s_date_format > DATE_HIDDEN) s_date_format = DATE_SHORT_WEEK;
+    }
+    if (persist_exists(PERSIST_KEY_SHOW_WEEK))
+        s_show_week = persist_read_bool(PERSIST_KEY_SHOW_WEEK);
+    if (persist_exists(PERSIST_KEY_TIME_FORMAT)) {
+        s_time_format = (uint8_t)persist_read_int(PERSIST_KEY_TIME_FORMAT);
+        if (s_time_format > TIME_12H) s_time_format = TIME_FOLLOW_WATCH;
+    }
 
     app_message_register_inbox_received(handle_dictionary);
     app_message_register_inbox_dropped(inbox_dropped_callback);
+    app_message_register_outbox_sent(outbox_sent_callback);
+    app_message_register_outbox_failed(outbox_failed_callback);
     app_message_open(2048, 64); // inbox large enough for the graph byte array (up to 24 h of points)
 
     tick_timer_service_subscribe(MINUTE_UNIT, tick_callback);
