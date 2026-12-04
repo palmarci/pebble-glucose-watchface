@@ -165,6 +165,9 @@ static uint32_t s_status_end = 0;
 // only knows that one). Offline is the correct default until the sender says otherwise -- not
 // "unknown" -- so a relaunch shows the cross rather than carrying a stale "connected" from before.
 static uint8_t s_pump_link_state = PUMP_LINK_OFFLINE;
+// True from launch until LOADING_MS has passed: the first reading is still on its way, so the empty
+// graph says "Loading..." and the pump cross, whose OFFLINE default is only unknown yet, stays off.
+static bool s_loading = true;
 
 // Pump-provided trend arrow (KEY_TREND_ARROW). Distinct from the on-watch trend PROJECTION drawn on
 // the graph above (issue #1, extrapolated locally) -- this one comes straight from the pump's own
@@ -594,6 +597,9 @@ static void prv_draw_sync_icon(GContext *ctx, GPoint center) {
 }
 
 static void pump_layer_update_proc(Layer *layer, GContext *ctx) {
+    if (s_loading && s_pump_link_state == PUMP_LINK_OFFLINE) {
+        return;
+    }
     if (s_pump_link_state == PUMP_LINK_READY) {
         if (s_export_state != EXPORT_IDLE) {
             const GRect b = layer_get_bounds(layer);
@@ -1717,11 +1723,15 @@ static void draw_meal(GContext *ctx, GRect bounds) {
     }
 }
 
+#define LOADING_MS 15000
+static AppTimer *s_loading_timer;
+
 // Nothing to plot until the sender has delivered a reading (and, with it, whatever history it has).
 static void draw_no_data(GContext *ctx, GRect bounds) {
     graphics_context_set_text_color(ctx, COLOR_FG);
     const GRect box = GRect(0, (bounds.size.h - 28) / 2, bounds.size.w, 28);
-    graphics_draw_text(ctx, "No data", fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD), box,
+    graphics_draw_text(ctx, s_loading ? "Loading..." : "No data",
+                       fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD), box,
                        GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 }
 
@@ -2463,6 +2473,14 @@ static void window_unload(Window *window) {
 // launch-time announce: load fires before the window is visible, appear right after.
 static void window_appear(Window *window) { send_capability_announcement(); }
 
+static void loading_done(void *data) {
+    s_loading_timer = NULL;
+    s_loading = false;
+    if (s_graph_layer)
+        layer_mark_dirty(s_graph_layer);
+    update_pump_indicator();
+}
+
 static void init(void) {
     // Nothing is stored across launches or reboots: the sender re-sends its whole state when the
     // watchface announces itself, and until then the screen says so rather than showing old data.
@@ -2501,6 +2519,7 @@ static void init(void) {
     app_message_register_outbox_sent(outbox_sent_callback);
     app_message_register_outbox_failed(outbox_failed_callback);
     app_message_open(2048, 64); // inbox large enough for the graph byte array (up to 24 h of points)
+    s_loading_timer = app_timer_register(LOADING_MS, loading_done, NULL);
 
     tick_timer_service_subscribe(MINUTE_UNIT, tick_callback);
     connection_service_subscribe((ConnectionHandlers){.pebble_app_connection_handler = bluetooth_callback});
@@ -2512,6 +2531,8 @@ static void init(void) {
 }
 
 static void deinit(void) {
+    if (s_loading_timer)
+        app_timer_cancel(s_loading_timer);
     app_message_deregister_callbacks();
     tick_timer_service_unsubscribe();
     connection_service_unsubscribe();
