@@ -1822,7 +1822,7 @@ static void prv_draw_bridge_segment(GContext *ctx, const BridgePoint *a, const B
         const float y = h00 * a->y + h10 * dx * m0 + h01 * b->y + h11 * dx * m1;
         const GPoint pt = GPoint((int16_t)(x + 0.5f), (int16_t)(y + 0.5f));
         const int len = (pt.x > prev.x ? pt.x - prev.x : prev.x - pt.x) + (pt.y > prev.y ? pt.y - prev.y : prev.y - pt.y);
-        if (*run < BRIDGE_DASH_ON)
+        if (*run < BRIDGE_DASH_ON && pt.x >= 0)
             graphics_draw_line(ctx, prev, pt);
         *run += len;
         if (*run >= BRIDGE_DASH_ON + BRIDGE_DASH_OFF)
@@ -1838,9 +1838,14 @@ static void draw_bg_entry_bridge(GContext *ctx, GRect bounds) {
     const int graph_minutes = s_graph_hours * 60;
     const int graph_w = bounds.size.w * GRAPH_WIDTH_NUM / GRAPH_WIDTH_DEN;
 
-    uint8_t order[BG_ENTRY_LIST_MAX]; // fingersticks, oldest first
+    // The fingersticks inside the graph window, oldest first. An older one is off the left edge,
+    // and a curve from there would run for thousands of pixels.
+    uint8_t order[BG_ENTRY_LIST_MAX];
+    uint8_t entries = 0;
     for (uint8_t i = 0; i < s_bg_entry_count; i++) {
-        uint8_t j = i;
+        if (prv_graph_ts_x(s_bg_entry_ts[i], now, graph_w, graph_minutes) < 0)
+            continue;
+        uint8_t j = entries++;
         for (; j > 0 && s_bg_entry_ts[order[j - 1]] > s_bg_entry_ts[i]; j--)
             order[j] = order[j - 1];
         order[j] = i;
@@ -1850,7 +1855,7 @@ static void draw_bg_entry_bridge(GContext *ctx, GRect bounds) {
     graphics_context_set_stroke_width(ctx, 2);
 
     uint8_t k = 0;
-    while (k < s_bg_entry_count) {
+    while (k < entries) {
         // The fingersticks between the same two readings form one chain.
         const int p = prv_reading_at_or_before(s_bg_entry_ts[order[k]]);
         const int n = p + 1;
@@ -1871,7 +1876,7 @@ static void draw_bg_entry_bridge(GContext *ctx, GRect bounds) {
             bp->y = graph_y(s_graph_bg_values[p]);
             bp->has_slope = prv_trace_slope(p - 1, p, now, graph_w, graph_minutes, &bp->slope);
         }
-        while (k < s_bg_entry_count && prv_reading_at_or_before(s_bg_entry_ts[order[k]]) == p) {
+        while (k < entries && prv_reading_at_or_before(s_bg_entry_ts[order[k]]) == p) {
             const uint8_t e = order[k++];
             const uint16_t wire = s_bg_entry_mgdl[e] / 2;
             BridgePoint *bp = &pts[count++];
@@ -1887,6 +1892,15 @@ static void draw_bg_entry_bridge(GContext *ctx, GRect bounds) {
         }
         if (!gap || count < 2)
             continue;
+        // Say so in the log when the bridge changes, so a stray line can be traced.
+        static uint32_t s_bridge_logged;
+        const uint32_t sig = ((uint32_t)count << 24) ^ ((uint32_t)(p + 1) << 16) ^ ((uint32_t)pts[0].y << 8) ^
+                             (uint32_t)pts[count - 1].y ^ ((uint32_t)(pts[0].x & 0xff) << 4);
+        if (sig != s_bridge_logged) {
+            s_bridge_logged = sig;
+            APP_LOG(APP_LOG_LEVEL_INFO, "bridge: %d points after reading %d, from %d,%d to %d,%d", count, p,
+                    pts[0].x, pts[0].y, pts[count - 1].x, pts[count - 1].y);
+        }
         // Inner points take the slope of their neighbours, so the curve passes through them smoothly.
         for (int i = 1; i < count - 1; i++) {
             if (!pts[i].has_slope && pts[i + 1].x > pts[i - 1].x) {
