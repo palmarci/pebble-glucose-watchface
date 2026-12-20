@@ -1763,6 +1763,157 @@ static void draw_bg_entries(GContext *ctx, GRect bounds) {
     }
 }
 
+// --- Fingerstick bridge -----------------------------------------------------------------------------
+// While the sensor has no readings (warm-up, a lost signal) the fingerstick BGs are all there is. A
+// red dashed curve then runs from the last sensor reading through each fingerstick to the first new
+// reading. It is not drawn where readings surround a fingerstick (a calibration): the trace is there.
+#define BRIDGE_DASH_ON 6
+#define BRIDGE_DASH_OFF 5
+#define BRIDGE_MAX_POINTS (BG_ENTRY_LIST_MAX + 2)
+
+typedef struct {
+    int x, y;
+    float slope; // dy/dx in pixels, valid when has_slope
+    bool has_slope;
+} BridgePoint;
+
+static int prv_graph_ts_x(uint32_t ts, uint32_t now, int graph_w, int graph_minutes) {
+    const int age_min = now > ts ? (int)((now - ts) / 60) : 0;
+    return graph_w - (age_min * graph_w) / graph_minutes;
+}
+
+static uint32_t prv_graph_point_ts(int i) { return s_graph_ref_timestamp + (uint32_t)s_graph_offsets[i] * 60; }
+
+// Newest sensor reading at or before ts, or -1.
+static int prv_reading_at_or_before(uint32_t ts) {
+    int p = -1;
+    for (int i = 0; i < s_graph_count && prv_graph_point_ts(i) <= ts; i++)
+        p = i;
+    return p;
+}
+
+// Pixel slope of the trace between readings a and b, if no sensor gap separates them.
+static bool prv_trace_slope(int a, int b, uint32_t now, int graph_w, int graph_minutes, float *slope) {
+    if (a < 0 || b >= s_graph_count || (int)s_graph_offsets[b] - (int)s_graph_offsets[a] > GRAPH_GAP_THRESHOLD_MINUTES)
+        return false;
+    const int dx = prv_graph_ts_x(prv_graph_point_ts(b), now, graph_w, graph_minutes) -
+                   prv_graph_ts_x(prv_graph_point_ts(a), now, graph_w, graph_minutes);
+    if (dx <= 0)
+        return false;
+    *slope = (float)(graph_y(s_graph_bg_values[b]) - graph_y(s_graph_bg_values[a])) / (float)dx;
+    return true;
+}
+
+// One dashed cubic Hermite segment a -> b. The tangents are pulled toward the chord like the forecast's.
+static void prv_draw_bridge_segment(GContext *ctx, const BridgePoint *a, const BridgePoint *b, float *run) {
+    const float dx = (float)(b->x - a->x);
+    const float chord = dx != 0.0f ? (float)(b->y - a->y) / dx : 0.0f;
+    const float m0 = chord + FORECAST_CURVE_STRENGTH * ((a->has_slope ? a->slope : chord) - chord);
+    const float m1 = chord + FORECAST_CURVE_STRENGTH * ((b->has_slope ? b->slope : chord) - chord);
+    const int adx = b->x > a->x ? b->x - a->x : a->x - b->x;
+    const int ady = b->y > a->y ? b->y - a->y : a->y - b->y;
+    const int steps = (adx > ady ? adx : ady) + 1; // about one pixel a step, so the dashes stay even
+    GPoint prev = GPoint(a->x, a->y);
+    for (int i = 1; i <= steps; i++) {
+        const float t = (float)i / steps;
+        const float t2 = t * t, t3 = t2 * t;
+        const float h00 = 2 * t3 - 3 * t2 + 1, h10 = t3 - 2 * t2 + t, h01 = -2 * t3 + 3 * t2, h11 = t3 - t2;
+        const float x = a->x + t * dx;
+        const float y = h00 * a->y + h10 * dx * m0 + h01 * b->y + h11 * dx * m1;
+        const GPoint pt = GPoint((int16_t)(x + 0.5f), (int16_t)(y + 0.5f));
+        const int len = (pt.x > prev.x ? pt.x - prev.x : prev.x - pt.x) + (pt.y > prev.y ? pt.y - prev.y : prev.y - pt.y);
+        if (*run < BRIDGE_DASH_ON && pt.x >= 0)
+            graphics_draw_line(ctx, prev, pt);
+        *run += len;
+        if (*run >= BRIDGE_DASH_ON + BRIDGE_DASH_OFF)
+            *run = 0.0f;
+        prev = pt;
+    }
+}
+
+static void draw_bg_entry_bridge(GContext *ctx, GRect bounds) {
+    if (s_graph_count == 0 || s_bg_entry_count == 0)
+        return;
+    const uint32_t now = time(NULL);
+    const int graph_minutes = s_graph_hours * 60;
+    const int graph_w = bounds.size.w * GRAPH_WIDTH_NUM / GRAPH_WIDTH_DEN;
+
+    // The fingersticks inside the graph window, oldest first. An older one is off the left edge,
+    // and a curve from there would run for thousands of pixels.
+    uint8_t order[BG_ENTRY_LIST_MAX];
+    uint8_t entries = 0;
+    for (uint8_t i = 0; i < s_bg_entry_count; i++) {
+        if (prv_graph_ts_x(s_bg_entry_ts[i], now, graph_w, graph_minutes) < 0)
+            continue;
+        uint8_t j = entries++;
+        for (; j > 0 && s_bg_entry_ts[order[j - 1]] > s_bg_entry_ts[i]; j--)
+            order[j] = order[j - 1];
+        order[j] = i;
+    }
+
+    graphics_context_set_stroke_color(ctx, PBL_IF_COLOR_ELSE(COLOR_BG_ENTRY, COLOR_FG));
+    graphics_context_set_stroke_width(ctx, 2);
+
+    uint8_t k = 0;
+    while (k < entries) {
+        // The fingersticks between the same two readings form one chain.
+        const int p = prv_reading_at_or_before(s_bg_entry_ts[order[k]]);
+        const int n = p + 1;
+        const bool has_next = n < s_graph_count;
+        bool gap;
+        if (p < 0)
+            gap = has_next && (int)((prv_graph_point_ts(n) - s_bg_entry_ts[order[k]]) / 60) > GRAPH_GAP_THRESHOLD_MINUTES;
+        else if (has_next)
+            gap = (int)s_graph_offsets[n] - (int)s_graph_offsets[p] > GRAPH_GAP_THRESHOLD_MINUTES;
+        else
+            gap = (int)(((int64_t)now - (int64_t)prv_graph_point_ts(p)) / 60) > GRAPH_GAP_THRESHOLD_MINUTES;
+
+        BridgePoint pts[BRIDGE_MAX_POINTS];
+        int count = 0;
+        if (p >= 0) {
+            BridgePoint *bp = &pts[count++];
+            bp->x = prv_graph_ts_x(prv_graph_point_ts(p), now, graph_w, graph_minutes);
+            bp->y = graph_y(s_graph_bg_values[p]);
+            bp->has_slope = prv_trace_slope(p - 1, p, now, graph_w, graph_minutes, &bp->slope);
+        }
+        while (k < entries && prv_reading_at_or_before(s_bg_entry_ts[order[k]]) == p) {
+            const uint8_t e = order[k++];
+            const uint16_t wire = s_bg_entry_mgdl[e] / 2;
+            BridgePoint *bp = &pts[count++];
+            bp->x = prv_graph_ts_x(s_bg_entry_ts[e], now, graph_w, graph_minutes);
+            bp->y = graph_y(wire > 255 ? 255 : wire);
+            bp->has_slope = false;
+        }
+        if (has_next) {
+            BridgePoint *bp = &pts[count++];
+            bp->x = prv_graph_ts_x(prv_graph_point_ts(n), now, graph_w, graph_minutes);
+            bp->y = graph_y(s_graph_bg_values[n]);
+            bp->has_slope = prv_trace_slope(n, n + 1, now, graph_w, graph_minutes, &bp->slope);
+        }
+        if (!gap || count < 2)
+            continue;
+        // Say so in the log when the bridge changes, so a stray line can be traced.
+        static uint32_t s_bridge_logged;
+        const uint32_t sig = ((uint32_t)count << 24) ^ ((uint32_t)(p + 1) << 16) ^ ((uint32_t)pts[0].y << 8) ^
+                             (uint32_t)pts[count - 1].y ^ ((uint32_t)(pts[0].x & 0xff) << 4);
+        if (sig != s_bridge_logged) {
+            s_bridge_logged = sig;
+            APP_LOG(APP_LOG_LEVEL_INFO, "bridge: %d points after reading %d, from %d,%d to %d,%d", count, p,
+                    pts[0].x, pts[0].y, pts[count - 1].x, pts[count - 1].y);
+        }
+        // Inner points take the slope of their neighbours, so the curve passes through them smoothly.
+        for (int i = 1; i < count - 1; i++) {
+            if (!pts[i].has_slope && pts[i + 1].x > pts[i - 1].x) {
+                pts[i].slope = (float)(pts[i + 1].y - pts[i - 1].y) / (float)(pts[i + 1].x - pts[i - 1].x);
+                pts[i].has_slope = true;
+            }
+        }
+        float run = 0.0f;
+        for (int i = 0; i + 1 < count; i++)
+            prv_draw_bridge_segment(ctx, &pts[i], &pts[i + 1], &run);
+    }
+}
+
 // Axes behind the trace, projection on top of both.
 static void graph_layer_update_proc(Layer *layer, GContext *ctx) {
     const GRect bounds = layer_get_bounds(layer);
@@ -1788,8 +1939,10 @@ static void graph_layer_update_proc(Layer *layer, GContext *ctx) {
     draw_bg_graph(ctx, bounds);
     if (s_show_meals)
         draw_meal(ctx, bounds); // placed before the peak label so it registers its boxes first
-    if (s_show_bg_entries)
+    if (s_show_bg_entries) {
+        draw_bg_entry_bridge(ctx, bounds); // under the drops
         draw_bg_entries(ctx, bounds); // likewise
+    }
     // draw_projection falls back to extrapolating the trace's own recent trend when there's no
     // KEY_PREDICTED_BG -- gate the call itself, not just s_pred_valid, so the toggle hides both.
     if (s_show_prediction)
